@@ -18,12 +18,17 @@ const DTB_MAGIC : UInt32 = 0xD00D_FEED
 const DTB_HEADER_SIZE : Int64 = 40L
 
 ///|
-/// The last header version this module accepts.
+/// The oldest header version this module accepts.
 ///
-/// Version 17 is what dtc has emitted since 2011. Earlier versions differ only
-/// in the meaning of `last_comp_version` and in whether the blocks are
-/// 8-byte aligned, so they are accepted but reported through
-/// `Header::is_modern` rather than silently treated as 17.
+/// Version 17 is what dtc has emitted since 2011, and it is the first version
+/// whose header carries `size_dt_struct`: earlier ones leave the struct block's
+/// length to be inferred from the remaining space, which a reader cannot do
+/// reliably when the blob is embedded in a larger container. A version below 16
+/// is therefore refused by name rather than parsed on a guess.
+///
+/// Later versions are accepted, because the fields this reader uses are the ones
+/// version 17 defined and nothing since has moved them. dtc behaves the same
+/// way: it reads a version-99 header without complaint.
 const DTB_LAST_COMP_VERSION : UInt32 = 17
 
 ///|
