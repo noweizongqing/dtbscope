@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Emitting a decoded tree as device tree source.
 //
 // The output matches what `dtc -I dtb -O dts` prints, byte for byte, because
@@ -19,7 +22,16 @@
 /// Renders a tree as source, the way `dtc -I dtb -O dts` would.
 pub fn emit_source(tree : Tree) -> String {
   let buf = StringBuilder()
-  buf.write_string("/dts-v1/;\n\n")
+  // `/plugin/` marks a blob as an overlay. dtc writes it on the line after the
+  // version when the blob has a `/__fixups__` node, and omits it otherwise;
+  // that node is the only marker the binary form carries, so its presence is
+  // the test.
+  let fixups = fixup_map(tree.root)
+  buf.write_string("/dts-v1/;\n")
+  if fixups.length() > 0 {
+    buf.write_string("/plugin/;\n")
+  }
+  buf.write_string("\n")
   // dtc prints the reservations between the version line and the root, each as
   // `/memreserve/<tab>0x%016x 0x%016x;`. Both halves are zero-padded to 16
   // digits, unlike cells, because a reservation is an address rather than a
@@ -28,7 +40,11 @@ pub fn emit_source(tree : Tree) -> String {
     buf.write_string("/memreserve/\t0x\{pad16(address)} 0x\{pad16(size)};\n")
   }
   let labels = label_map(tree.root)
-  emit_node(tree.root, "", "/", labels, buf)
+  // `/__fixups__` is metadata the loader reads, not part of the tree a reader
+  // is shown: dtc resolves every placeholder through it and then prints
+  // neither the placeholders nor the table. The references come back as
+  // `&label`, which is what the overlay source said.
+  emit_node_with_fixups(tree.root, "", "/", labels, fixups, buf)
   // `emit_node` already ends the root with `};\n`, so nothing is added here.
   // dtc's output ends exactly there, and an extra newline would make the byte
   // comparison fail on the last line alone.
@@ -64,66 +80,6 @@ fn label_map(root : Node) -> Map[String, Array[String]] {
     }
   }
   out
-}
-
-///|
-/// Writes one node and everything under it.
-///
-/// `indent` is the whitespace prefix for this node's own line; its properties
-/// and children get one more tab.
-fn emit_node(
-  node : Node,
-  indent : String,
-  path : String,
-  labels : Map[String, Array[String]],
-  buf : StringBuilder,
-) -> Unit {
-  let inner = indent + "\t"
-  let name = if node.name == "" { "/" } else { node.name }
-  // dtc prints the labels in the reverse of the order `__symbols__` lists them,
-  // which is the reverse of the order they appeared in the source. The map is
-  // built in file order, so this walks backwards.
-  let prefix = match labels.get(path) {
-    Some(names) => {
-      let buf2 = StringBuilder()
-      let mut i = names.length() - 1
-      while i >= 0 {
-        buf2.write_string(names[i] + ": ")
-        i = i - 1
-      }
-      buf2.to_string()
-    }
-    None => ""
-  }
-  buf.write_string(indent + prefix + name + " {\n")
-  for prop in node.properties {
-    buf.write_string(inner + prop.name)
-    let value = render_value(prop.value)
-    if value == "" {
-      // A zero-length value is a boolean property: present means true, and dtc
-      // prints it without `=` or a value.
-      buf.write_string(";\n")
-    } else {
-      buf.write_string(" = " + value + ";\n")
-    }
-  }
-  if node.children.length() > 0 {
-    buf.write_string("\n")
-    let mut first = true
-    for child in node.children {
-      if !first {
-        buf.write_string("\n")
-      }
-      first = false
-      let child_path = if path == "/" {
-        "/" + child.name
-      } else {
-        path + "/" + child.name
-      }
-      emit_node(child, inner, child_path, labels, buf)
-    }
-  }
-  buf.write_string(indent + "};\n")
 }
 
 ///|
@@ -307,4 +263,197 @@ fn pad16(v : UInt64) -> String {
     }
   }
   buf.to_string()
+}
+
+///|
+/// The `label -> (path, property, index)` entries of `/__fixups__`, or an empty
+/// array when the tree is not an overlay.
+///
+/// Each property is a list of `"<node path>:<property>:<cell index>"` strings,
+/// one per placeholder the label stands for. The overlay writer emits exactly
+/// this shape and the loader consumes it, so a decoder that wants to show
+/// `&label` instead of `0xffffffff` has to read it back.
+fn fixup_map(root : Node) -> Array[(String, String, String, Int32)] {
+  let out : Array[(String, String, String, Int32)] = []
+  for c in root.children {
+    if c.name == "__fixups__" {
+      for p in c.properties {
+        let entries = text_list(p.value)
+        for entry in entries {
+          match split_fixup(entry) {
+            Some((path, prop, index)) => out.push((p.name, path, prop, index))
+            None => ()
+          }
+        }
+      }
+    }
+  }
+  out
+}
+
+///|
+/// Splits `"/a/b:prop:2"` into its three parts.
+///
+/// The path never contains a colon and the property name never does either, so
+/// the last two colons are the separators.
+fn split_fixup(text : String) -> (String, String, Int32)? {
+  let mut last = -1
+  let mut second = -1
+  for i in 0..<text.length() {
+    if text.get_char(i).unwrap() == ':' {
+      second = last
+      last = i
+    }
+  }
+  if second < 0 || last < 0 {
+    return None
+  }
+  let path = text[:second].to_owned()
+  let prop = text[second + 1:last].to_owned()
+  let digits = text[last + 1:].to_owned()
+  let mut index = 0
+  if digits.length() == 0 {
+    return None
+  }
+  for i in 0..<digits.length() {
+    let c = digits.get_char(i).unwrap()
+    if c < '0' || c > '9' {
+      return None
+    }
+    index = index * 10 + (c.to_int() - 0x30)
+  }
+  Some((path, prop, index))
+}
+
+///|
+/// The NUL-separated strings of a value.
+fn text_list(value : Bytes) -> Array[String] {
+  let out : Array[String] = []
+  let buf = StringBuilder()
+  for i in 0..<value.length() {
+    let b = value.at(i).to_int()
+    if b == 0 {
+      if buf.to_string().length() > 0 {
+        out.push(buf.to_string())
+        buf.reset()
+      }
+    } else {
+      buf.write_char(b.unsafe_to_char())
+    }
+  }
+  if buf.to_string().length() > 0 {
+    out.push(buf.to_string())
+  }
+  out
+}
+
+///|
+/// Emits a node, substituting `&label` for every fixup placeholder and skipping
+/// `/__fixups__` itself.
+fn emit_node_with_fixups(
+  node : Node,
+  indent : String,
+  path : String,
+  labels : Map[String, Array[String]],
+  fixups : Array[(String, String, String, Int32)],
+  buf : StringBuilder,
+) -> Unit {
+  if path == "/" {
+    emit_node_fixup_body(node, indent, path, labels, fixups, buf)
+  } else {
+    emit_node_fixup_body(node, indent, path, labels, fixups, buf)
+  }
+}
+
+///|
+/// The body of `emit_node_with_fixups`, after the root special case.
+fn emit_node_fixup_body(
+  node : Node,
+  indent : String,
+  path : String,
+  labels : Map[String, Array[String]],
+  fixups : Array[(String, String, String, Int32)],
+  buf : StringBuilder,
+) -> Unit {
+  let inner = indent + "\t"
+  let name = if node.name == "" { "/" } else { node.name }
+  let prefix = match labels.get(path) {
+    Some(names) => {
+      let buf2 = StringBuilder()
+      let mut i = names.length() - 1
+      while i >= 0 {
+        buf2.write_string(names[i] + ": ")
+        i = i - 1
+      }
+      buf2.to_string()
+    }
+    None => ""
+  }
+  buf.write_string(indent + prefix + name + " {\n")
+  for prop in node.properties {
+    buf.write_string(inner + prop.name)
+    match fixup_reference(path, prop, fixups) {
+      Some(label) => buf.write_string(" = <&" + label + ">;\n")
+      None => {
+        let value = render_value(prop.value)
+        if value == "" {
+          buf.write_string(";\n")
+        } else {
+          buf.write_string(" = " + value + ";\n")
+        }
+      }
+    }
+  }
+  if node.children.length() > 0 {
+    buf.write_string("\n")
+    let mut first = true
+    for child in node.children {
+      if !first {
+        buf.write_string("\n")
+      }
+      first = false
+      let child_path = if path == "/" {
+        "/" + child.name
+      } else {
+        path + "/" + child.name
+      }
+      emit_node_fixup_body(child, inner, child_path, labels, fixups, buf)
+    }
+  }
+  buf.write_string(indent + "};\n")
+}
+
+///|
+/// The label a fixup stands for, when this property is a one-cell placeholder.
+///
+/// dtc prints `target = <&uart0>` rather than the reserved `0xffffffff` the
+/// blob holds, which is what makes the dump usable as source again: the loader
+/// reads `__fixups__` to patch the placeholder, and the label is the only
+/// spelling that survives a round trip.
+///
+/// A multi-cell value that contains a placeholder keeps its numeric form. dtc
+/// would print the reference among the numbers, and that needs the renderer to
+/// work per cell rather than per value; this version leaves the gap open rather
+/// than printing something dtc would not.
+fn fixup_reference(
+  path : String,
+  prop : Property,
+  fixups : Array[(String, String, String, Int32)],
+) -> String? {
+  if prop.value.length() != 4 {
+    return None
+  }
+  let v = (prop.value.at(0).to_int() << 24) |
+    (prop.value.at(1).to_int() << 16) |
+    (prop.value.at(2).to_int() << 8) |
+    prop.value.at(3).to_int()
+  if v != 0xFFFF_FFFF {
+    return None
+  }
+  for (label, fpath, fprop, index) in fixups {
+    if fpath == path && fprop == prop.name && index == 0 {
+      return Some(label)
+    }
+  }
+  None
 }
