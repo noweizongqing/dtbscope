@@ -18,6 +18,10 @@ enum Mode {
   CompileOverlay(input~ : String, output~ : String)
   /// Apply an overlay to a base tree and write the merged blob.
   Apply(base~ : String, overlay~ : String, output~ : String)
+  /// Run the structural checks and report what they found.
+  Check(path~ : String, overlay~ : Bool)
+  /// Print one node's properties instead of the whole tree.
+  Query(path~ : String, node~ : String)
   /// Print usage.
   Help
   /// Print the version.
@@ -35,6 +39,8 @@ fn parse_args(args : Array[String]) -> Mode raise {
   let mut dump = false
   let mut plugin = false
   let mut decompile = false
+  let mut check = false
+  let mut node : String? = None
   let mut base : String? = None
   let mut i = 0
   while i < args.length() {
@@ -55,6 +61,14 @@ fn parse_args(args : Array[String]) -> Mode raise {
       decompile = true
     } else if arg == "--plugin" {
       plugin = true
+    } else if arg == "-c" || arg == "--check" {
+      check = true
+    } else if arg == "-q" || arg == "--query" {
+      i = i + 1
+      if i >= args.length() {
+        raise Failure("--query needs a node path")
+      }
+      node = Some(args[i])
     } else if arg == "-b" || arg == "--base" {
       i = i + 1
       if i >= args.length() {
@@ -73,7 +87,16 @@ fn parse_args(args : Array[String]) -> Mode raise {
   match input {
     None => raise Failure("no input file")
     Some(path) =>
-      if dump {
+      if check {
+        Check(path~, overlay=plugin)
+      } else if plugin {
+        // `--plugin` only changes how a tree is interpreted, and the one mode
+        // that interprets one is `--check`. Asking for it alone would be a
+        // silently ignored flag, so it is refused rather than dropped.
+        raise Failure("--plugin applies with --check; add -c")
+      } else if node is Some(node_path) {
+        Query(path~, node=node_path)
+      } else if dump {
         Dump(path)
       } else if decompile {
         Decompile(path)
@@ -124,7 +147,62 @@ fn main {
   }
   match mode {
     Help => println(usage())
-    Version => println("dtbscope 0.4.1")
+    Version => println("dtbscope 0.5.0")
+    Check(path~, overlay~) => {
+      let blob = @fs.read_file_to_bytes(path) catch {
+        _ => {
+          report(path + ": read failed")
+          @env.exit(1)
+        }
+      }
+      let report = @lib.check_tree(@lib.parse_tree(blob), overlay) catch {
+        e => {
+          report(path + ": " + error_text(e))
+          @env.exit(1)
+        }
+      }
+      // Findings go to stdout so a caller can pipe them; the exit code says
+      // whether any of them is an error, which is the part CI gates on.
+      let text = report.render()
+      if text.length() > 0 {
+        // Rendered with one `println` rather than `print`, which the standard
+        // library does not expose on every target.
+        let trimmed = if text.has_suffix("\n") {
+          text[:text.length() - 1].to_owned()
+        } else {
+          text
+        }
+        println(trimmed)
+      }
+      println(
+        "\{report.count(Error)} error(s), \{report.count(Warning)} warning(s)",
+      )
+      if report.has_errors() {
+        @env.exit(1)
+      }
+    }
+    Query(path~, node~) => {
+      let blob = @fs.read_file_to_bytes(path) catch {
+        _ => {
+          report(path + ": read failed")
+          @env.exit(1)
+        }
+      }
+      let text = @lib.query_path(@lib.parse_tree(blob), node) catch {
+        e => {
+          report(node + ": " + error_text(e))
+          @env.exit(1)
+        }
+      }
+      // `query_path` ends each line with a newline; the standard library only
+      // offers `println`, so drop the last one and let it put one back.
+      let trimmed = if text.has_suffix("\n") {
+        text[:text.length() - 1].to_owned()
+      } else {
+        text
+      }
+      println(trimmed)
+    }
     Dump(path) => {
       let blob = @fs.read_file_to_bytes(path) catch {
         _ => {
@@ -297,10 +375,12 @@ fn report(message : String) -> Unit {
 /// The usage text.
 fn usage() -> String {
   (
-    #|usage: dtbscope <input> [-d] [-o <output>]
+    #|usage: dtbscope <input> [-d | -D | -c | -q <path>] [-o <output>]
     #|
     #|  -d, --dump      decode a blob and print its tree
     #|  -D, --decompile decode a blob and print it as device tree source
+    #|  -c, --check     run the structural checks; exit 1 if any is an error
+    #|  -q, --query     print one node's properties, by path or label-free path
     #|  -o, --output    write the compiled blob to a path
     #|      --plugin    compile a /plugin/ source into a .dtbo
     #|  -b, --base      apply this overlay to the given base blob

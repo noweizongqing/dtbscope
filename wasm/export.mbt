@@ -44,3 +44,31 @@ pub fn decompile_blob(blob : Bytes) -> Bytes {
   }
   @utf8.encode(text)
 }
+
+///|
+/// Runs the structural checks and returns the rendered findings.
+///
+/// Returns an empty byte array when there is nothing to report, so the caller
+/// can treat "no output" as "clean" the same way the CLI does. A `.dtbo` is
+/// checked in overlay mode, which the caller selects because the page knows
+/// which file it handed over.
+pub fn check_blob(blob : Bytes, is_overlay : Bool) -> Bytes {
+  let text = try {
+    let report = @lib.check_tree(@lib.parse_tree(blob), is_overlay)
+    let rendered = report.render()
+    let summary = "\{report.count(Error)} error(s), \{report.count(Warning)} warning(s)\n"
+    rendered + summary
+  } catch {
+    e => return @utf8.encode("!" + e.to_string())
+  }
+  @utf8.encode(text)
+}
+
+///|
+/// Returns one node's properties, or a message prefixed with `!`.
+pub fn query_blob(blob : Bytes, path : Bytes) -> Bytes {
+  let text = @lib.query_path(@lib.parse_tree(blob), @utf8.decode(path)) catch {
+    e => return @utf8.encode("!" + e.to_string())
+  }
+  @utf8.encode(text)
+}
