@@ -1,3 +1,11 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * Copyright 2014 Linaro Ltd
+ *
+ * Derived from arch/arm/boot/dts/arm/arm-realview-pb1176.dts in the Linux
+ * kernel, used under the MIT license. See LICENSES/MIT.txt for the full text
+ * and NOTICE for the derivation record.
+ */
 # 1 "arm-realview-pb1176.dts"
 # 1 "<built-in>" 1
 # 1 "<built-in>" 3

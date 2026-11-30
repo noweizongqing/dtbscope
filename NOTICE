@@ -1,0 +1,62 @@
+dtbscope
+Copyright 2026 韦宗庆
+
+This product includes material derived from the Linux kernel device tree
+sources, which are distributed under the licenses listed below. The
+Apache-2.0 license that covers dtbscope's own source does not replace these;
+it applies in addition, to the original work only.
+
+--------------------------------------------------------------------------------
+1. RealView PB1176 device tree
+--------------------------------------------------------------------------------
+
+  File in this repository:  internal/fixtures/realview-pb1176.pre.dts
+  Derived files:            internal/fixtures/realview-pb1176.dtb
+                            internal/fixtures/realview-pb1176.expected.dts
+  Upstream file:            arch/arm/boot/dts/arm/arm-realview-pb1176.dts
+  Upstream project:         Linux kernel
+  Upstream URL:             https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/arch/arm/boot/dts/arm/arm-realview-pb1176.dts
+  Copyright:                2014 Linaro Ltd
+  License:                  MIT
+
+  The copy here is the upstream file after running the C preprocessor, with
+  the kernel's device tree includes resolved. No content of the source was
+  written by this project; the preprocessed form differs from upstream only
+  by inlining the headers named below and by the line markers cpp inserts.
+
+  Full license text: LICENSES/MIT.txt
+
+--------------------------------------------------------------------------------
+2. Device tree binding headers included by that source
+--------------------------------------------------------------------------------
+
+  include/dt-bindings/interrupt-controller/irq.h
+  SPDX-License-Identifier: GPL-2.0 OR MIT
+  Used under the MIT option.
+
+  include/dt-bindings/gpio/gpio.h
+  SPDX-License-Identifier: (GPL-2.0 OR BSD-2-Clause)
+  Used under the BSD-2-Clause option.
+
+  Both headers define only preprocessor constants, and the preprocessed
+  fixture as checked in contains no expansion of either one. They are named
+  here because the file that resulted from preprocessing it formerly included
+  them, so the derivation record would be incomplete without them.
+
+  This project takes the MIT and BSD-2-Clause options of those dual licenses
+  and does not use, distribute, or link against GPL-2.0 code.
+
+--------------------------------------------------------------------------------
+3. Everything else
+--------------------------------------------------------------------------------
+
+All other files in this repository are original work and are licensed under
+Apache-2.0; see LICENSE.
+
+The device trees used as fixtures other than the RealView one were written for
+this project.
+
+dtc (https://github.com/dgibson/dtc, GPL-2.0) is used only as an external
+development tool: it generates the checked-in fixtures and is the comparison
+target in the tests. No dtc code is copied into, linked with, or distributed
+as part of this repository.

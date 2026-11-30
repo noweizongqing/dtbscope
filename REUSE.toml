@@ -1,0 +1,126 @@
+# Licensing metadata for files that cannot carry a comment header.
+#
+# The REUSE specification (https://reuse.software/spec/) reads a file's SPDX
+# tags from the file itself where possible and from this file where not. It is
+# the convention the Linux kernel uses for its own device tree sources, which is
+# where the two RealView fixtures below come from.
+#
+# Everything not listed here is Apache-2.0; see LICENSE.
+
+version = 1
+
+[[annotations]]
+path = "internal/fixtures/realview-pb1176.dtb"
+SPDX-FileCopyrightText = "2014 Linaro Ltd"
+SPDX-License-Identifier = "MIT"
+precedence = "closest"
+# A compiled blob cannot hold a comment. It is generated from
+# realview-pb1176.pre.dts, which carries the header in its own text.
+
+[[annotations]]
+path = "internal/fixtures/realview-pb1176.expected.dts"
+SPDX-FileCopyrightText = "2014 Linaro Ltd"
+SPDX-License-Identifier = "MIT"
+precedence = "closest"
+# This file is the byte-for-byte output of `dtc -I dtb -O dts` on the blob
+# above, and three tests plus one CI step compare against it exactly. A header
+# comment would make the comparison fail, so the file has none and its license
+# is recorded here instead.
+
+[[annotations]]
+path = "internal/fixtures/realview-pb1176.pre.dts"
+SPDX-FileCopyrightText = "2014 Linaro Ltd"
+SPDX-License-Identifier = "MIT"
+precedence = "closest"
+# Carries the same header as a comment at the top of the file. Listed here as
+# well so that a tool reading this file alone sees the whole picture.
+
+# ---------------------------------------------------------------------------
+# Files that cannot carry a comment.
+#
+# Compiled blobs and the exact `dtc -O dts` dumps are byte-for-byte comparison
+# bases: three tests and one CI step compare against them exactly, so a header
+# comment would make the comparison fail. Their license is recorded here
+# instead. The `.dts` sources that produce them do carry a header.
+# ---------------------------------------------------------------------------
+
+[[annotations]]
+path = "internal/fixtures/*.dtbo"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
+path = "internal/fixtures/language.expected.dts"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
+path = "internal/fixtures/overlay-labels.expected.dts"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
+path = "internal/fixtures/language.dtb"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
+path = "internal/fixtures/merge-delete.dtb"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
+path = "internal/fixtures/minimal.dtb"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
+path = "internal/fixtures/nested.dtb"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
+path = "internal/fixtures/overlay-base.dtb"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
+path = "internal/fixtures/overlay-labels.dtb"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
+path = "internal/fixtures/overlay-uart.dtbo"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
+path = "internal/fixtures/realview-pb1176.dtb"
+SPDX-FileCopyrightText = "2014 Linaro Ltd"
+SPDX-License-Identifier = "MIT"
+precedence = "closest"
+
+# ---------------------------------------------------------------------------
+# Everything else.
+#
+# The blanket rule below covers this project's own sources: the library, the
+# CLI, the wasm entry point, the tests, the scripts and the documentation. The
+# per-file annotations above take precedence for the fixtures that come from
+# elsewhere.
+# ---------------------------------------------------------------------------
+
+[[annotations]]
+path = ["*.mbt", "*.md", "tools/*.sh", "cmd/main/*.mbt", "wasm/*.mbt", "web/*.html", "web/*.sh", ".github/workflows/*.yml"]
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"

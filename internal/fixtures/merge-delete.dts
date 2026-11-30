@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /dts-v1/;
 
 // The two forms of /delete-node/ and the merge rules they depend on.

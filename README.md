@@ -278,4 +278,27 @@ Behaviour is compared against `dtc` from
 [dgibson/dtc](https://github.com/dgibson/dtc), which is used only to produce
 fixtures and to check output; no dtc code is part of this module.
 
-Licensed under Apache-2.0.
+## License
+
+This project is licensed under Apache-2.0; see [LICENSE](LICENSE).
+
+It also ships one file derived from the Linux kernel, and that file keeps its
+upstream license:
+
+| File | Origin | License |
+| --- | --- | --- |
+| `internal/fixtures/realview-pb1176.pre.dts` | `arm-realview-pb1176.dts` from the Linux tree | MIT, Copyright 2014 Linaro Ltd |
+| `internal/fixtures/realview-pb1176.dtb` | compiled from the above | MIT, same copyright |
+| `internal/fixtures/realview-pb1176.expected.dts` | `dtc -I dtb -O dts` of the above | MIT, same copyright |
+
+The full MIT text is in [LICENSES/MIT.txt](LICENSES/MIT.txt), and
+[NOTICE](NOTICE) records what each derived file is and how it was produced.
+The two headers the upstream source includes (`dt-bindings/interrupt-controller/irq.h`
+and `dt-bindings/gpio/gpio.h`) are dual-licensed `GPL-2.0 OR MIT` and
+`GPL-2.0 OR BSD-2-Clause`; this project takes the permissive option of each and
+contains no GPL-2.0 code.
+
+Files that cannot carry a comment — the blob and the exact expected dump — are
+covered by [REUSE.toml](REUSE.toml), the same convention the kernel uses.
+
+Every other fixture in `internal/fixtures` was written for this project.
