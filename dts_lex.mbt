@@ -176,10 +176,10 @@ pub fn Lexer::next(self : Lexer) -> Token raise LexerError {
       } else if self.in_bytes && starts_ident(c) && self.is_hex_run() {
         let kind = self.scan_hex_byte(span)
         { kind, span, }
-      } else if c >= '0' && c <= '9' {
+      } else if c >= '0' && c <= '9' && !self.number_starts_name() {
         let kind = self.scan_number(span)
         { kind, span, }
-      } else if starts_ident(c) {
+      } else if starts_ident(c) || (c >= '0' && c <= '9') {
         let kind = self.scan_ident()
         { kind, span, }
       } else {
@@ -327,6 +327,46 @@ fn Lexer::scan_number(self : Lexer, span : Span) -> TokenKind raise LexerError {
     self.bump()
   }
   Number(value)
+}
+
+///|
+/// Whether the digits under the cursor are really the start of a node name.
+///
+/// A node may be named `4g-lte-pwren`, which the kernel's pin tables use. The
+/// scanner cannot know it is reading a name rather than a cell, so the test is
+/// on what follows the digits: a name continues into letters, `-`, `_` or a
+/// comma, while a number is only digits until a suffix or a delimiter.
+///
+/// `0x` is excluded, because `4d` in a cell list is a decimal 4 followed by a
+/// name and `0x4d` is a hex literal — only the second is a number.
+fn Lexer::number_starts_name(self : Lexer) -> Bool {
+  let mut i = 0
+  while ({
+          let c = self.peek(i)
+          let more = c >= '0' && c <= '9'
+          if more {
+            i = i + 1
+          }
+          more
+        }) {
+
+  }
+  // `0x` and `0b` are number prefixes, not names.
+  if i == 1 &&
+    self.peek(0) == '0' &&
+    (self.peek(1) == 'x' || self.peek(1) == 'X') {
+    return false
+  }
+  let next = self.peek(i)
+  // A size suffix ends a number: `<0x10U>` and `<10L>`.
+  if is_size_suffix(next) && !(next >= 'a' && next <= 'z') {
+    return false
+  }
+  (next >= 'a' && next <= 'z') ||
+  (next >= 'A' && next <= 'Z') ||
+  next == '-' ||
+  next == '_' ||
+  next == ','
 }
 
 ///|

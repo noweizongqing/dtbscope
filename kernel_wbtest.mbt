@@ -452,3 +452,59 @@ test "kernel: delete-property differs between a body and a patch" {
     }
   }
 }
+
+///|
+/// A node name may begin with a digit.
+///
+/// The kernel's pin tables name nodes `4g-lte-pwren`. The scanner has to tell
+/// that from a cell value, which it does by looking past the digits: a name
+/// continues into letters, `-`, `_` or a comma.
+test "kernel: a node name may begin with a digit" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  cells = <4 0x10 255>;
+      #|  4g-lte { };
+      #|  lbl: 9lives { };
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  inspect(tree.root.children[0].name, content="4g-lte")
+  inspect(tree.root.children[1].name, content="9lives")
+  for p in tree.root.properties {
+    if p.name == "cells" {
+      inspect(p.value.length(), content="12")
+    }
+  }
+}
+
+///|
+/// The `name` property is written to the source form and dropped from the blob.
+///
+/// It is the pre-flattened-tree spelling of a node's own name. dtc parses it and
+/// then omits it, so keeping it produced a blob that decodes to the same text
+/// and is longer.
+test "kernel: the name property is dropped when writing" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  rfkill {
+      #|    compatible = "x";
+      #|    name = "rfkill";
+      #|    reg = <0 1>;
+      #|  };
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  for c in tree.root.children {
+    if c.name == "rfkill" {
+      inspect(c.properties.length(), content="2")
+      inspect(c.properties[0].name, content="compatible")
+      inspect(c.properties[1].name, content="reg")
+    }
+  }
+}

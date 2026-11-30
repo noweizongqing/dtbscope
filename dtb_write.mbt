@@ -236,6 +236,14 @@ fn write_node(
     if prop.is_delete {
       continue
     }
+    // `name` is the pre-flattened-tree spelling of a node's own name, kept by
+    // dtc's grammar only so that a source written for an older tool still
+    // parses. dtc drops it when writing: a blob carrying it decodes to the same
+    // text and is four to twelve bytes longer, which is exactly the kind of
+    // difference a byte comparison finds and a round-trip does not.
+    if prop.name == "name" {
+      continue
+    }
     // The value is encoded first so that its length can be written ahead of
     // it. A `Buffer` cannot be rewritten in place, and reserving a word to
     // patch later would need that; encoding first costs one temporary buffer
