@@ -121,10 +121,10 @@ round-trip through `dtc -O dts`.
 | Part | Lines |
 |---|---|
 | Library | 7 765 |
-| Tests (`*_wbtest.mbt`) | 3 674 |
-| CLI and browser entry points | 493 |
+| Tests (`*_wbtest.mbt`) | 3 765 |
+| CLI and browser entry points | 497 |
 
-144 tests. `moon check --deny-warn` and `moon fmt --check` are clean.
+148 tests. `moon check --deny-warn` and `moon fmt --check` are clean.
 
 ## Performance
 
