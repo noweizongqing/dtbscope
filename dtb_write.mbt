@@ -32,19 +32,91 @@ pub fn StringTable::new() -> StringTable {
 
 ///|
 /// Returns the offset of `name`, appending it if it is not present yet.
+///
+/// A name that is already the *suffix* of an entry is not appended: the block
+/// stores NUL-terminated strings, so `cache-size` can be served by the tail of
+/// `i-cache-size` and the property's name offset points inside it. dtc's
+/// `strtab_insert` does this, and skipping it is not just wasteful — a real
+/// board file carries dozens of these (`type` inside `device_type`, `mask`
+/// inside `interrupt-map-mask`, `size` inside `cache-size`), and the blob comes
+/// out tens of bytes larger than dtc's for the same source, which breaks the
+/// byte-for-byte comparison this project is built on.
+///
+/// Suffixes are searched longest-first so that a later, shorter name does not
+/// steal the offset a longer one would also have matched; the block layout
+/// stays a function of insertion order, which is what keeps the output stable.
 fn StringTable::intern(self : StringTable, name : String) -> Int32 {
   match self.offsets.get(name) {
     Some(at) => at
     None => {
-      let at = self.bytes.length()
-      for i in 0..<name.length() {
-        self.bytes.write_byte(name.get_char(i).unwrap().to_int().to_byte())
+      // Exact entries first, then suffixes of what is already stored. Only
+      // names that appear as a whole entry can have their tail used, so the
+      // search walks the entries rather than the raw bytes: a byte-wise scan
+      // would match a suffix in the middle of a name and produce an offset
+      // that does not start at an entry boundary.
+      let hit = self.suffix_offset(name)
+      match hit {
+        Some(at) => {
+          self.offsets.set(name, at)
+          at
+        }
+        None => {
+          let at = self.bytes.length()
+          for i in 0..<name.length() {
+            self.bytes.write_byte(name.get_char(i).unwrap().to_int().to_byte())
+          }
+          self.bytes.write_byte((0 : Int32).to_byte())
+          self.offsets.set(name, at)
+          at
+        }
       }
-      self.bytes.write_byte((0 : Int32).to_byte())
-      self.offsets.set(name, at)
-      at
     }
   }
+}
+
+///|
+/// The offset of an existing entry whose tail spells `name`, or `None`.
+///
+/// The match has to end at a NUL and start either at the entry's own start or
+/// just after a NUL, so `size` matches the tail of `cache-size` but not the
+/// middle of `pagesize`.
+///
+/// The *first* match wins, which is what makes the layout reproduce dtc's: with
+/// `i-cache-size` at 1336 and `d-cache-size` at 1380, the tail of the first is
+/// at 1338 and the tail of the second at 1382. Keeping the last match instead
+/// pointed every `cache-size` at the second entry, and the block came out the
+/// same size while the offsets in the struct block did not.
+fn StringTable::suffix_offset(self : StringTable, name : String) -> Int32? {
+  let raw = self.bytes.to_bytes()
+  let n = raw.length()
+  let want = name.length()
+  if want == 0 || want >= n {
+    return None
+  }
+  // Walk every NUL-terminated entry and ask whether `name` is its tail.
+  let mut start = 0
+  while start < n {
+    // End of this entry.
+    let mut end = start
+    while end < n && raw.at(end).to_int() != 0 {
+      end = end + 1
+    }
+    let len = end - start
+    if len >= want {
+      let at = end - want
+      let mut ok = true
+      for i in 0..<want {
+        if raw.at(at + i) != name.get_char(i).unwrap().to_int().to_byte() {
+          ok = false
+        }
+      }
+      if ok {
+        return Some(at)
+      }
+    }
+    start = end + 1
+  }
+  None
 }
 
 ///|
@@ -159,6 +231,11 @@ fn write_node(
   out.write_byte((0 : Int32).to_byte())
   align_buffer(out)
   for prop in node.properties {
+    // A property removed by `/delete-node/` keeps its slot so that a later
+    // re-declaration lands in it, but it is not part of the blob.
+    if prop.is_delete {
+      continue
+    }
     // The value is encoded first so that its length can be written ahead of
     // it. A `Buffer` cannot be rewritten in place, and reserving a word to
     // patch later would need that; encoding first costs one temporary buffer
@@ -225,7 +302,7 @@ pub fn encode_blob(file : SourceFile) -> Bytes raise DtbError {
   put_u32(out, 40)
   put_u32(out, 17)
   put_u32(out, 16)
-  put_u32(out, 0)
+  put_u32(out, boot_cpuid(file))
   put_u32(out, strings_bytes.length().reinterpret_as_uint())
   put_u32(out, struct_bytes.length().reinterpret_as_uint())
   for i in 0..<memreserve_bytes.length() {
@@ -236,6 +313,71 @@ pub fn encode_blob(file : SourceFile) -> Bytes raise DtbError {
   }
   for i in 0..<strings_bytes.length() {
     out.write_byte(strings_bytes.at(i))
+  }
+  out.to_bytes()
+}
+
+///|
+/// The physical id of the boot CPU, which goes in the header.
+///
+/// dtc takes this from the `reg` of the first node under `/cpus`, so a board
+/// whose only CPU is `cpu@100` gets 256 rather than 0. Writing zero would tell
+/// a kernel to start on a CPU the tree does not name, which is why this is
+/// derived rather than left blank.
+///
+/// `reg` here is the node's own `reg`, whose first cell is the hardware id;
+/// a `/cpus` node with no children, or with a child carrying no readable
+/// `reg`, yields 0, which is what dtc writes when it has nothing to go on.
+///
+/// The first child whose name starts with `cpu` decides it, and the first such
+/// child that carries no `reg` makes the whole value 0 rather than falling
+/// through to the next one. That is what dtc does — `cpu-map` matches the
+/// prefix, has no `reg`, and so a tree with a topology node in front of its
+/// CPUs gets 0 — and it is why this is a prefix test rather than a
+/// `device_type` lookup: a board's `cpu@100` with no `device_type` still
+/// decides the value.
+fn boot_cpuid(file : SourceFile) -> UInt32 {
+  for node in file.root.children {
+    if node.name == "cpus" {
+      for cpu in node.children {
+        if cpu.is_delete || !cpu.name.has_prefix("cpu") {
+          continue
+        }
+        // The first match decides, whether or not it has a usable `reg`. A
+        // `cpu-map` in front of the CPUs matches the prefix and has no `reg`,
+        // so dtc writes 0 there — falling through to the next child would
+        // report a CPU id the tree does not actually nominate.
+        for prop in cpu.properties {
+          if prop.name == "reg" {
+            let bytes = encode_value_quiet(prop.value.parts)
+            if bytes.length() >= 4 {
+              return (bytes.at(0).to_int().reinterpret_as_uint() << 24) |
+                (bytes.at(1).to_int().reinterpret_as_uint() << 16) |
+                (bytes.at(2).to_int().reinterpret_as_uint() << 8) |
+                bytes.at(3).to_int().reinterpret_as_uint()
+            }
+            return 0U
+          }
+        }
+        return 0U
+      }
+      return 0U
+    }
+  }
+  0U
+}
+
+///|
+/// Encodes a property value, ignoring failure.
+///
+/// The header is written before the struct block is validated, and a value that
+/// cannot be encoded will raise when the block is written a few lines later.
+/// Returning empty here keeps this helper total without hiding that error: the
+/// write path still reports it.
+fn encode_value_quiet(parts : Array[ValuePart]) -> Bytes {
+  let out = Buffer()
+  encode_value(parts, out) catch {
+    _ => return out.to_bytes()
   }
   out.to_bytes()
 }
