@@ -298,3 +298,157 @@ test "kernel: a deleted node's label does not resolve" {
     inspect(c.name == "n@0", content="false")
   }
 }
+
+///|
+/// A patch may carry labels, which bind to the target.
+///
+/// `m2_usdhc: &usdhc1 { ... }` is how a board file gives an included node a
+/// local name; a later `&m2_usdhc` has to resolve to that node.
+test "kernel: a patch can label its target" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  #address-cells = <1>;
+      #|  #size-cells = <1>;
+      #|  target: node@0 { reg = <0 0x100>; };
+      #|};
+      #|alias_lbl: &target {
+      #|  status = "okay";
+      #|};
+      #|/ {
+      #|  consumer { link = <&alias_lbl>; };
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  for c in tree.root.children {
+    if c.name == "consumer" {
+      // Four bytes means the label resolved to a phandle rather than failing.
+      inspect(c.properties[0].value.length(), content="4")
+    }
+  }
+}
+
+///|
+/// A property deleted in one patch and restated in a later one keeps its slot.
+///
+/// `/delete-property/ phy-handle;` followed by a new `phy-handle` in the same
+/// patch used to append the replacement to the end, reordering it past
+/// `phy-connection-type`. dtc flags the property, so the replacement lands where
+/// the old one was.
+test "kernel: a deleted property keeps its slot" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  #address-cells = <1>;
+      #|  #size-cells = <1>;
+      #|  n: node { a = <1>; b = <2>; c = <3>; };
+      #|};
+      #|&n {
+      #|  /delete-property/ b;
+      #|  c = <30>;
+      #|  b = <20>;
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  for c in tree.root.children {
+    if c.name == "node" {
+      inspect(c.properties[0].name, content="a")
+      inspect(c.properties[1].name, content="b")
+      inspect(c.properties[2].name, content="c")
+    }
+  }
+}
+
+///|
+/// A property that only a removed node mentioned takes no phandle number.
+///
+/// dtc numbers the tree it is going to write, so a reference inside a node that
+/// `/delete-node/` removed never takes a number. Counting it shifted every
+/// later assignment and pointed references at the wrong nodes — the failure mode
+/// is silent and shows up as a swapped pair of phandles, not as an error.
+test "kernel: a removed node's references take no phandle number" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  #address-cells = <1>;
+      #|  #size-cells = <1>;
+      #|  box: holder {
+      #|    inner { x = <&late>; y = <&ear>; };
+      #|  };
+      #|  ear: e { compatible = "x"; };
+      #|  late: l { compatible = "x"; };
+      #|};
+      #|/delete-node/ &box;
+      #|/ {
+      #|  holder { inner { z = <&ear>; }; };
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  let mut ear_phandle = 0
+  for c in tree.root.children {
+    if c.name == "e" {
+      for p in c.properties {
+        if p.name == "phandle" {
+          ear_phandle = (p.value.at(0).to_int() << 24) |
+            (p.value.at(1).to_int() << 16) |
+            (p.value.at(2).to_int() << 8) |
+            p.value.at(3).to_int()
+        }
+      }
+    }
+  }
+  // `late` was only referenced inside the removed node, so `e` is the first
+  // reference and takes 1. Counting `late` first would make it 2.
+  inspect(ear_phandle, content="1")
+}
+
+///|
+/// `/delete-property/` in a plain node body does nothing, and in a patch after
+/// the statement removes the property outright.
+///
+/// The two contexts differ because a body declares while a patch modifies. The
+/// second half matters for references: a property that was stated and then
+/// removed in one patch is gone, so its references never resolve.
+test "kernel: delete-property differs between a body and a patch" {
+  let in_body = parse_tree(
+    compile(
+      (
+        #|/dts-v1/;
+        #|/ { n { a = <1>; b = <2>; /delete-property/ b; }; };
+      ),
+    ),
+  )
+  for c in in_body.root.children {
+    if c.name == "n" {
+      inspect(c.properties.length(), content="2")
+    }
+  }
+  let in_patch = parse_tree(
+    compile(
+      (
+        #|/dts-v1/;
+        #|/ {
+        #|  #address-cells = <1>;
+        #|  #size-cells = <1>;
+        #|  s: sdhci { vqmmc-supply = <&r>; };
+        #|};
+        #|/ { r: regulator { compatible = "x"; }; };
+        #|&s {
+        #|  vqmmc-supply = <&r>;
+        #|  /delete-property/ vqmmc-supply;
+        #|};
+      ),
+    ),
+  )
+  for c in in_patch.root.children {
+    if c.name == "sdhci" {
+      inspect(c.properties.length(), content="0")
+    }
+  }
+}
