@@ -164,6 +164,12 @@ pub fn Lexer::next(self : Lexer) -> Token raise LexerError {
       if c == '"' {
         let kind = self.scan_string(span)
         { kind, span, }
+      } else if c == '\'' {
+        // A character literal, which dtc accepts inside a `( ... )` expression
+        // and evaluates to its code point. Kernel pinmux tables use it to
+        // spell a pin number as `('F' - 'A')`, so it is not an exotic corner.
+        let kind = self.scan_char_literal(span)
+        { kind, span, }
       } else if self.in_bytes && is_hex(c) {
         let kind = self.scan_hex_byte(span)
         { kind, span, }
@@ -411,4 +417,85 @@ fn Lexer::scan_string(self : Lexer, start : Span) -> TokenKind raise LexerError 
   // this point is a compiler bug; returning an empty string keeps the type
   // checker happy without pretending the case is reachable.
   String("")
+}
+
+///|
+/// Scans a character literal `'x'` and returns its code point as a number.
+///
+/// The escapes are the same set `scan_string` accepts, because dtc routes both
+/// through one escape table: `'\n'` is a newline, `'\''` a quote and `'\x41'`
+/// an `A`. A literal holds exactly one character, so a second one before the
+/// closing quote is an error rather than a silent truncation — `'ab'` is a typo
+/// for a string and reporting it as `'a'` would hide that.
+fn Lexer::scan_char_literal(
+  self : Lexer,
+  start : Span,
+) -> TokenKind raise LexerError {
+  self.bump()
+  if self.at_end() {
+    raise UnterminatedString(start~)
+  }
+  let c = self.peek(0)
+  let mut code = 0
+  let mut done = false
+  if c == '\\' {
+    let escape_span = self.span()
+    self.bump()
+    if self.at_end() {
+      raise UnterminatedString(start~)
+    }
+    let e = self.peek(0)
+    let simple = match e {
+      'n' => Some(0x0A)
+      't' => Some(0x09)
+      'r' => Some(0x0D)
+      '0' => Some(0x00)
+      'a' => Some(0x07)
+      'b' => Some(0x08)
+      'f' => Some(0x0C)
+      'v' => Some(0x0B)
+      '\\' => Some(0x5C)
+      '"' => Some(0x22)
+      '\'' => Some(0x27)
+      _ => None
+    }
+    match simple {
+      Some(v) => {
+        self.bump()
+        code = v
+        done = true
+      }
+      None =>
+        if e == 'x' {
+          self.bump()
+          let mut n = 0
+          let mut count = 0
+          while count < 2 && !self.at_end() && is_hex(self.peek(0)) {
+            n = n * 16 + hex_value(self.peek(0))
+            self.bump()
+            count = count + 1
+          }
+          if count == 0 {
+            raise BadEscape(char='x', span=escape_span)
+          }
+          code = n
+          done = true
+        } else {
+          raise BadEscape(char=e, span=escape_span)
+        }
+    }
+  } else {
+    code = c.to_int()
+    self.bump()
+    done = true
+  }
+  ignore(done)
+  if self.at_end() || self.peek(0) != '\'' {
+    raise UnterminatedString(start~)
+  }
+  self.bump()
+  // A char literal is a number to every later stage: dtc's grammar has it as
+  // one alternative of a constant, so nothing downstream needs to know it was
+  // spelled with quotes.
+  Number(code.reinterpret_as_uint().to_uint64())
 }
