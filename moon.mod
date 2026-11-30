@@ -1,6 +1,6 @@
 name = "noweizongqing/dtbscope"
 
-version = "0.5.3"
+version = "0.5.4"
 
 readme = "README.md"
 
