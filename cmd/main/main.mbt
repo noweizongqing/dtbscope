@@ -147,7 +147,7 @@ fn main {
   }
   match mode {
     Help => println(usage())
-    Version => println("dtbscope 0.5.1")
+    Version => println("dtbscope 0.5.2")
     Check(path~, overlay~) => {
       let blob = @fs.read_file_to_bytes(path) catch {
         _ => {
