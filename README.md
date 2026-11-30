@@ -48,6 +48,8 @@ source.
 | Overlay generation, `__fixups__` | done |
 | Overlay application, merge semantics | done |
 | CLI: dump, decompile, compile, plugin compile, apply | done |
+| Structural checks over a blob (`--check`) | done |
+| Single-node query by path or label (`--query`) | done |
 | Source emitter, byte-identical to dtc's dump | done |
 | Browser demo (JavaScript backend) | done |
 | DTS emitter (tree back to readable source) | done |
@@ -57,7 +59,7 @@ source.
 ### Verified against dtc
 
 Every blob this module writes is compared byte for byte with dtc's output for
-the same source. Seven fixtures:
+the same source. Eight fixtures:
 
 | Fixture | Size | Nodes | What it covers |
 |---|---|---|---|
@@ -68,6 +70,7 @@ the same source. Seven fixtures:
 | `overlay-uart` | 381 B | 4 | `/plugin/` patches, `__fixups__` |
 | `language` | 249 B | 3 | composes nine constructs at once: include, patch, delete-property, delete-node by reference, expression, label, unit address, boolean, text |
 | `realview-pb1176` | 9 983 B | 69 | ARM board from the Linux tree: aliases, dma-ranges, 14 phandles |
+| `merge-delete` | 523 B | 6 | the two `/delete-node/` forms and the merge rules they depend on |
 
 The other direction is checked the same way: `emit_source` on a blob produces
 the text `dtc -I dtb -O dts` prints, byte for byte. That includes the 559-line
@@ -79,15 +82,44 @@ numbering rule surfaced: the two hand-written fixtures agree with dtc under
 both orderings this project tried, and only a tree with fourteen references
 tells them apart.
 
+### Against the kernel's own board files
+
+Hand-written fixtures are small and tidy, which is exactly what a real board
+file is not. The stronger test is the kernel tree: each `.dts` under
+`arch/arm64/boot/dts` is run through `cpp`, then through both compilers, and the
+two blobs are compared byte for byte.
+
+324 of the 1 666 board files compile through `cpp` and `dtc` at all — the rest
+need headers outside what a partial checkout has, or are configuration stubs.
+All 324 produce a blob identical to dtc's. The first run passed 49 of them; the
+other 275 failed, and each failure was a construct the kernel uses and this
+library did not accept:
+
+| Construct | What went wrong |
+|---|---|
+| a repeated `/dts-v1/` | every `.dtsi` repeats it, and `cpp` leaves them all in |
+| `&{label/path}` | parsed as an absolute path, so it named nothing |
+| `('F' - 'A')` | character literals were not lexed at all |
+| `boot_cpuid_phys` | written as 0 instead of the first CPU's `reg` |
+| delete then re-declare | child and property order came out in the new order |
+| a label added by a patch | `&sram { lbl: x { }; }` silently dropped `lbl` |
+| string table suffixes | a blob 48 bytes larger than dtc's for the same source |
+
+The last one is worth naming because it is invisible in the output: `cache-size`
+can be served by the tail of `i-cache-size`, and not doing so produces a blob
+that decodes to the same text and is a different size. It only shows up in a
+byte comparison, which is why the comparison is byte-for-byte and not a
+round-trip through `dtc -O dts`.
+
 ### Size
 
 | Part | Lines |
 |---|---|
-| Library | 5 615 |
-| Tests (`*_wbtest.mbt`) | 2 159 |
-| CLI and browser entry points | 385 |
+| Library | 7 588 |
+| Tests (`*_wbtest.mbt`) | 3 464 |
+| CLI and browser entry points | 493 |
 
-90 tests. `moon check --deny-warn` and `moon fmt --check` are clean.
+138 tests. `moon check --deny-warn` and `moon fmt --check` are clean.
 
 ## Performance
 
@@ -125,14 +157,15 @@ dtc -q -I dtb -O dts -o /tmp/dtc.dts /tmp/out.dtb
 diff /tmp/round.dts /tmp/dtc.dts
 ```
 
-Six fixtures. `minimal.dtb` is a flat board tree; `nested.dtb` has a CPU
+Eight fixtures. `minimal.dtb` is a flat board tree; `nested.dtb` has a CPU
 subtree, an interrupt controller with a phandle and a `ranges` property that
 encodes to nothing; `overlay-base` and `overlay-labels` are the two built with
 `-@`, so they carry `__symbols__`; `overlay-uart` is the plugin that patches the
-first; `realview-pb1176` is the ARM RealView PB1176 from the Linux tree, 69
-nodes with aliases, dma-ranges and 14 phandles. Every one is compared byte for
-byte against dtc in the compile direction, and against `dtc -I dtb -O dts` in
-the other.
+first; `language` composes nine constructs at once; `merge-delete` pins the two
+`/delete-node/` forms and the merge rules behind them; `realview-pb1176` is the
+ARM RealView PB1176 from the Linux tree, 69 nodes with aliases, dma-ranges and
+14 phandles. Every one is compared byte for byte against dtc in the compile
+direction, and against `dtc -I dtb -O dts` in the other.
 
 The RealView source is stored in its preprocessed form. The file in the kernel
 tree begins with `#include`, and cpp has to run before either tool sees it;
@@ -165,6 +198,78 @@ verifies it still matches, which is what CI runs.
 | `web/` | Demo page, built into `web/dist` by `tools/build-web.sh` |
 | `tools/gen-fixtures.sh` | Fixture regeneration |
 | `internal/fixtures/` | DTS sources and their compiled DTBs |
+
+## Checking a blob you did not build
+
+`dtc`'s checker runs during parsing, so it needs the source. When all you have
+is a `.dtb` read back off a board, that source is usually somewhere else — a
+different revision, or not on the machine at all. `--check` runs the same rules
+against the blob:
+
+```sh
+moon run cmd/main -- board.dtb --check
+```
+
+```text
+Warning (simple_bus_reg): /soc/interrupt-controller@10120000: simple-bus unit address format error, expected "10121000"
+Warning (avoid_unnecessary_addr_size): /bridge: unnecessary #address-cells/#size-cells without "ranges", "dma-ranges" or child "reg" or "ranges" property
+0 error(s), 2 warning(s)
+```
+
+The exit code is 1 when any finding is an error and 0 otherwise, so it drops
+into a CI step without a wrapper. A `.dtbo` is checked with `--plugin`, which
+skips the rules that need the base tree to mean anything.
+
+Sixteen rules are implemented, and each one was read off dtc 1.8.1 by building
+a blob that violates it and recording what dtc printed. That process corrected
+three implementations that looked right:
+
+- `#address-cells` does not inherit up the tree. A node that omits it falls
+  back to the default 2/1, so a `reg` between a `soc` that declares 1/1 and a
+  device under it is measured against 2/1, not against the `soc`. Walking up
+  until a declaration is found is the intuitive reading and the wrong one.
+- The node-name and property-name character sets differ. `@` is legal in a node
+  name and not in a property name; `#`, `?` and `*` are the other way round.
+  One set for both reports every `#address-cells` in the tree.
+- `avoid_unnecessary_addr_size` needs *both* `#address-cells` and
+  `#size-cells`. Declaring one is not the defect.
+
+The rules are `duplicate_node_names`, `duplicate_property_names`,
+`node_name_chars`, `property_name_chars`, `node_name_not_empty`,
+`node_name_vs_property_name`, `unit_address_vs_reg`, `unit_address_format`,
+`unique_unit_address`, `reg_format`, `ranges_format`, `avoid_default_addr_size`,
+`avoid_unnecessary_addr_size`, `simple_bus_reg`, `explicit_phandles` and
+`phandle_references`.
+
+What is *not* reported, deliberately: a `0xffffffff` cell. dtc's
+`phandle_references` error is raised while resolving a source label; in a blob
+the marker is indistinguishable from the literal number, and an overlay is full
+of them on purpose. Reporting it flags every `.dtbo` and no real defect.
+
+## Querying one node
+
+A board file is several hundred lines and the question is almost always about
+one node, so printing the tree and grepping is the shape a caller reaches for.
+`--query` answers it directly, by path or by a label the base tree exported:
+
+```sh
+moon run cmd/main -- board.dtb --query '/soc/serial@1010c000'
+```
+
+```text
+/soc/serial@1010c000
+  compatible = "arm,pl011", "arm,primecell"
+  reg = <269533184 4096>
+  interrupt-parent = <8>
+  interrupts = <0 18 4>
+  clocks = <1 10>
+  clock-names = "uartclk", "apb_pclk"
+```
+
+Children are listed by path rather than expanded, so the answer stays short
+enough to read; ask for one of the printed paths to go deeper. A path beginning
+with `&` is resolved through `/__symbols__`, which is what a tree built with
+`dtc -@` carries.
 
 ## Overlays
 

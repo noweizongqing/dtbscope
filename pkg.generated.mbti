@@ -10,6 +10,8 @@ pub fn apply_overlay(Tree, Overlay) -> Tree raise OverlayError
 
 pub fn build_overlay(SourceFile) -> SourceFile raise OverlayError
 
+pub fn check_tree(Tree, Bool) -> Report
+
 pub fn dump_tree(Tree) -> String
 
 pub fn emit_source(Tree) -> String
@@ -37,6 +39,8 @@ pub fn parse_struct(Bounds, Bounds) -> Tree raise DtbError
 pub fn parse_struct_with(Bounds, Bounds, Array[(UInt64, UInt64)]) -> Tree raise DtbError
 
 pub fn parse_tree(Bytes) -> Tree raise DtbError
+
+pub fn query_path(Tree, String) -> String raise QueryError
 
 pub fn resolve_references(SourceFile) -> SourceFile raise ResolveError
 
@@ -105,6 +109,13 @@ pub fn ParseError::output(Self, &Logger) -> Unit
 pub fn ParseError::to_string(Self) -> String
 pub impl Show for ParseError
 
+pub(all) suberror QueryError {
+  NoSuchNode(path~ : String)
+}
+pub fn QueryError::output(Self, &Logger) -> Unit
+pub fn QueryError::to_string(Self) -> String
+pub impl Show for QueryError
+
 pub(all) suberror ResolveError {
   UnknownLabel(label~ : String)
   UnknownPath(path~ : String)
@@ -170,6 +181,16 @@ pub(all) enum Expr {
   Un(UnOp, Expr)
   Ternary(Expr, Expr, Expr)
 }
+
+pub(all) struct Finding {
+  rule : String
+  severity : Severity
+  path : String
+  message : String
+}
+pub fn Finding::output(Self, &Logger) -> Unit
+pub fn Finding::to_string(Self) -> String
+pub impl Show for Finding
 
 pub(all) struct FixupLocation {
   path : String
@@ -251,6 +272,21 @@ pub(all) enum RelOp {
 }
 pub impl Show for RelOp
 
+pub(all) struct Report {
+  findings : Array[Finding]
+}
+pub fn Report::count(Self, Severity) -> Int32
+pub fn Report::has_errors(Self) -> Bool
+pub fn Report::render(Self) -> String
+
+pub(all) enum Severity {
+  Error
+  Warning
+}
+pub fn Severity::output(Self, &Logger) -> Unit
+pub fn Severity::to_string(Self) -> String
+pub impl Show for Severity
+
 pub(all) struct SourceFile {
   root : SourceNode
   memreserves : Array[(UInt64, UInt64)]
@@ -272,6 +308,7 @@ pub(all) struct SourceProperty {
   name : String
   value : Value
   span : Span
+  is_delete : Bool
 }
 
 pub(all) struct Span {
