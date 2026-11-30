@@ -24,11 +24,21 @@ pub fn dump_blob(blob : Bytes) -> Bytes {
 
 ///|
 /// Compiles DTS source to a blob, or returns a message prefixed with `!`.
-pub fn compile_source(source : Bytes) -> Bytes {
+///
+/// `symbols` is dtc's `-@`: export every label into `/__symbols__` so an
+/// overlay written later can name these nodes by label. It is a flag rather
+/// than always on because the node changes the bytes, and a blob built without
+/// it has to stay identical to what `dtc` produces without `-@`.
+pub fn compile_source(source : Bytes, symbols : Bool) -> Bytes {
   let out = try {
     let text = @utf8.decode(source)
     let file = @lib.parse_source(text)
-    @lib.encode_blob(@lib.resolve_references(file))
+    let resolved = if symbols {
+      @lib.export_symbols(file)
+    } else {
+      @lib.resolve_references(file)
+    }
+    @lib.encode_blob(resolved)
   } catch {
     e => return @utf8.encode("!" + e.to_string())
   }

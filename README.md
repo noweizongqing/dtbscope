@@ -165,7 +165,8 @@ diff /tmp/round.dts /tmp/dtc.dts
 Eight fixtures. `minimal.dtb` is a flat board tree; `nested.dtb` has a CPU
 subtree, an interrupt controller with a phandle and a `ranges` property that
 encodes to nothing; `overlay-base` and `overlay-labels` are the two built with
-`-@`, so they carry `__symbols__`; `overlay-uart` is the plugin that patches the
+`-@`, so they carry `__symbols__` — this project's `-@`, byte-identical to
+dtc's; `overlay-uart` is the plugin that patches the
 first; `language` composes nine constructs at once; `merge-delete` pins the two
 `/delete-node/` forms and the merge rules behind them; `realview-pb1176` is the
 ARM RealView PB1176 from the Linux tree, 69 nodes with aliases, dma-ranges and
@@ -292,9 +293,22 @@ moon run cmd/main -- board-overlay.dts --plugin -o board.dtbo
 moon run cmd/main -- board.dtbo -b board.dtb -o merged.dtb
 ```
 
-The base tree has to be built with symbols (`dtc -@`), because that is where
-the labels are. Application merges rather than replaces: a fragment that sets
-one property on a node keeps the base tree's other properties on it.
+The base tree has to be built with symbols (`-@`), because that is where the
+labels are. Application merges rather than replaces: a fragment that sets one
+property on a node keeps the base tree's other properties on it.
+
+```sh
+# Build a base tree an overlay can patch: labels go into __symbols__
+moon run cmd/main -- board.dts -@ -o board.dtb
+```
+
+`-@` is dtc's flag, with dtc's semantics: every label becomes an entry in
+`/__symbols__`, and every node it names also gets a `phandle`. Phandles are
+handed out in two passes — first to nodes some property refers to, in the order
+those references appear, then to the rest of the labelled nodes in tree order.
+The second pass is what makes a purely passive base tree patchable. It is off
+by default because the extra node changes the bytes, so a plain build stays
+identical to `dtc` without the flag.
 
 ## Browser demo
 

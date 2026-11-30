@@ -31,7 +31,8 @@ fn args_of(line : String) -> String {
     Check(path~, overlay~) => "check \{path} overlay=\{overlay}"
     Query(path~, node~) => "query \{path} \{node}"
     CompileOverlay(input~, output~) => "plugin \{input} -> \{output}"
-    Compile(input~, output~) => "compile \{input} -> \{output}"
+    Compile(input~, output~, symbols~) =>
+      "compile \{input} -> \{output} symbols=\{symbols}"
     Apply(base~, overlay~, output~) => "apply \{base} \{overlay} -> \{output}"
     Dump(path) => "dump \{path}"
     Decompile(path) => "decompile \{path}"
@@ -85,10 +86,38 @@ test "cli: the other modes still parse" {
   inspect(args_of("a.dtb -d"), content="dump a.dtb")
   inspect(args_of("a.dtb -D"), content="decompile a.dtb")
   inspect(args_of("a.dtb -q /soc"), content="query a.dtb /soc")
-  inspect(args_of("a.dts -o a.dtb"), content="compile a.dts -> a.dtb")
+  inspect(
+    args_of("a.dts -o a.dtb"),
+    content="compile a.dts -> a.dtb symbols=false",
+  )
+  inspect(
+    args_of("a.dts -o a.dtb -@"),
+    content="compile a.dts -> a.dtb symbols=true",
+  )
   inspect(
     args_of("o.dtbo -b base.dtb -o m.dtb"),
     content="apply base.dtb o.dtbo -> m.dtb",
   )
   inspect(args_of("--version"), content="version")
+}
+
+///|
+/// A path under a directory called `dtbscope` is an argument, not the program.
+///
+/// The check used to ask whether the whole string contained "dtbscope", which
+/// is true of every file in this repository — so running the CLI from a
+/// checkout with a relative path made it discard its own input and report "no
+/// input file". Only the last segment can name the program, so only that is
+/// consulted.
+test "cli: a path under a directory named dtbscope is an argument" {
+  inspect(
+    is_program_name("/Users/someone/dtbscope/internal/fixtures/minimal.dts"),
+    content="false",
+  )
+  inspect(is_program_name("internal/fixtures/minimal.dts"), content="false")
+  inspect(is_program_name("/x/y/dtbscope"), content="true")
+  inspect(is_program_name("dtbscope"), content="true")
+  inspect(is_program_name("main.exe"), content="true")
+  inspect(is_program_name("main.js"), content="true")
+  inspect(is_program_name("node"), content="true")
 }

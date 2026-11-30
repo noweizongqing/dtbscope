@@ -4,7 +4,7 @@ package "noweizongqing/dtbscope/wasm"
 // Values
 pub fn check_blob(Bytes, Bool) -> Bytes
 
-pub fn compile_source(Bytes) -> Bytes
+pub fn compile_source(Bytes, Bool) -> Bytes
 
 pub fn decompile_blob(Bytes) -> Bytes
 

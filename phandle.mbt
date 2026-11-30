@@ -162,6 +162,36 @@ fn join_path(parent : String, name : String) -> String {
 /// References under `/aliases` do not count. They become path strings rather
 /// than phandles, so a node reached only through an alias gets no number.
 pub fn resolve_references(file : SourceFile) -> SourceFile raise ResolveError {
+  resolve_with(file, false)
+}
+
+///|
+/// Exports the labels the tree carries, the way `dtc -@` does.
+///
+/// Without this a compiled base tree has no `/__symbols__` node, so nothing can
+/// name its nodes by label: an overlay written against it has no `&uart0` to
+/// refer to. dtc puts this behind a flag rather than doing it always because
+/// the extra node changes the bytes, and every comparison against a blob built
+/// without the flag would then fail.
+///
+/// Under `-@` dtc hands out phandles in two passes: first the nodes some
+/// property refers to, in the order those references appear, then every node
+/// merely carrying a label, in tree order. The second pass is what frees a
+/// labelled node from having to be referenced before an overlay can point at
+/// it.
+pub fn export_symbols(file : SourceFile) -> SourceFile raise ResolveError {
+  resolve_with(file, true)
+}
+
+///|
+/// Resolution, with or without the `/__symbols__` export.
+///
+/// One function rather than two passes over the result, because the numbering
+/// depends on the references and the rewrite destroys them: after
+/// `resolve_references` every `&label` is a cell and every referenced node
+/// carries a `phandle`, so a second pass starting from that tree cannot recount
+/// the references and renumbers from the wrong baseline.
+fn resolve_with(file : SourceFile, symbols : Bool) -> SourceFile raise ResolveError {
   let table : LabelTable = { labels: Map([]), explicit: Map([]), }
   collect_labels(file.root, ROOT_PATH, table)
   let order : Array[String] = []
@@ -170,6 +200,10 @@ pub fn resolve_references(file : SourceFile) -> SourceFile raise ResolveError {
     assigned.set(path, value)
   }
   collect_reference_order(file.root, table, order)
+  if symbols {
+    // The labelled nodes nothing referred to, in tree order.
+    collect_labelled_paths(file.root, ROOT_PATH, order)
+  }
   let mut next = 1U
   for path in order {
     match assigned.get(path) {
@@ -188,8 +222,78 @@ pub fn resolve_references(file : SourceFile) -> SourceFile raise ResolveError {
   let referenced : Map[String, Bool] = Map([])
   collect_referenced_paths(file.root, table, referenced)
   let root = drop_unreferenced(rewritten, referenced, ROOT_PATH)
-  { ..file, root, }
+  if !symbols {
+    return { ..file, root, }
+  }
+  let children : Array[SourceNode] = []
+  for child in root.children {
+    children.push(child)
+  }
+  children.push(symbols_node(table, assigned))
+  { ..file, root: { ..root, children, }, }
 }
+
+
+///|
+/// Appends every labelled node's path to `order` in tree order.
+///
+/// The walk skips removed nodes and stops descending nowhere: a label on a
+/// child of a removed node does not resolve, which `collect_labels` already
+/// enforces by not recording it.
+fn collect_labelled_paths(
+  node : SourceNode,
+  path : String,
+  order : Array[String],
+) -> Unit {
+  if node.is_delete {
+    return
+  }
+  if node.labels.length() > 0 {
+    push_unique(order, path)
+  }
+  for child in node.children {
+    if child.is_delete {
+      continue
+    }
+    collect_labelled_paths(child, join_path(path, child.name), order)
+  }
+}
+
+
+///|
+/// Builds the `/__symbols__` node: one string property per label, naming the
+/// path of the node that carries it.
+///
+/// The order is the label table's insertion order, which is the order the
+/// labels appear in the source. dtc writes them in that order too, and a
+/// different order is a different blob.
+fn symbols_node(
+  table : LabelTable,
+  assigned : Map[String, UInt32],
+) -> SourceNode {
+  let properties : Array[SourceProperty] = []
+  for label, path in table.labels {
+    if assigned.get(path) is None {
+      continue
+    }
+    properties.push({
+      name: label,
+      value: Value::{ parts: [Text(path)] },
+      span: Span::{ line: 0, column: 0, },
+      is_delete: false,
+    })
+  }
+  {
+    name: "__symbols__",
+    labels: [],
+    properties,
+    children: [],
+    deletes: [],
+    is_delete: false,
+    omit_if_no_ref: false,
+  }
+}
+
 
 ///|
 /// Records the path of every node some property refers to.

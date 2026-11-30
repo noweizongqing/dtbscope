@@ -93,7 +93,7 @@ jobs:
             // so it gets the same comparison the native CLI gets. The source is
             // the preprocessed fixture, which is what the CLI compiles too.
             const src = readFileSync('internal/fixtures/realview-pb1176.pre.dts', 'utf8');
-            const mine = compile_source(enc.encode(src));
+            const mine = compile_source(enc.encode(src), false);
             if (mine[0] === 0x21) {
               console.error('compile_source returned: ' + dec.decode(mine));
               process.exit(1);
@@ -114,7 +114,7 @@ jobs:
             // A malformed source has to come back as a message, not an
             // exception across the module boundary: the page reads the first
             // byte to decide which it got.
-            const bad = compile_source(enc.encode('/dts-v1/; / { broken'));
+            const bad = compile_source(enc.encode('/dts-v1/; / { broken'), false);
             if (bad[0] !== 0x21) {
               console.error('bad source did not return an error message');
               process.exit(1);

@@ -609,18 +609,20 @@ test "kernel: an overlay's new properties are inserted at the front" {
     #|  newprop1 = <1>;
     #|  newprop2 = <2>;
     #|};
-  // The base has to export `uart0`, which only `build_overlay` on a tree that
-  // carries `/__symbols__` does; the CLI path uses dtc's `-@` for the same
-  // thing. Building it here means the test does not need dtc at run time.
+  // The base has to export `uart0`, which `export_symbols` does — the same
+  // thing dtc's `-@` does, and what the CLI's `-@` calls.
   let base_file = parse_source(base_src)
-  let base_tree = parse_tree(encode_blob(resolve_references(base_file)))
+  let base_tree = parse_tree(encode_blob(export_symbols(base_file)))
   let plug_file = parse_source(plug_src)
   let plug_tree = parse_tree(encode_blob(build_overlay(plug_file)))
   let overlay = parse_overlay(plug_tree)
-  let merged = apply_overlay(with_symbols(base_tree), overlay)
+  let merged = apply_overlay(base_tree, overlay)
   for c in merged.root.children {
     if c.name == "serial@1000" {
-      inspect(c.properties.length(), content="5")
+      // Four from the base tree — including the `phandle` that
+      // `export_symbols` adds, the way dtc's `-@` does — plus the two the
+      // overlay brings.
+      inspect(c.properties.length(), content="6")
       // Newest first, then the base tree's own order.
       inspect(c.properties[0].name, content="newprop2")
       inspect(c.properties[1].name, content="newprop1")
@@ -629,27 +631,6 @@ test "kernel: an overlay's new properties are inserted at the front" {
   }
 }
 
-///|
-/// Adds a `__symbols__` node so `apply_overlay` can resolve `&uart0`.
-///
-/// The real producer is dtc's `-@`, which this library does not implement; the
-/// table it writes is one property per label, holding the node's path.
-fn with_symbols(tree : Tree) -> Tree {
-  let path = "/serial@1000"
-  let bytes : Array[Byte] = []
-  for i in 0..<path.length() {
-    bytes.push(path.get_char(i).unwrap().to_int().to_byte())
-  }
-  bytes.push((0 : Int32).to_byte())
-  let symbols : Node = {
-    name: "__symbols__",
-    properties: [
-      { name: "uart0", value: Bytes::from_array(bytes), offset: 0L, },
-    ],
-    children: [],
-  }
-  { ..tree, root: { ..tree.root, children: tree.root.children + [symbols], }, }
-}
 
 ///|
 /// A node declared twice through patch blocks keeps both labels.

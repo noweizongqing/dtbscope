@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // The struct block: a token stream that describes the node tree.
 //
 // Each token is a big-endian 32-bit tag, followed by payload whose shape

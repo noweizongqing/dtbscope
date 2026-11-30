@@ -24,6 +24,8 @@ pub fn eval_expr(Expr) -> Int64 raise ExprError
 
 pub fn expand_includes(String, String, (String) -> Result[String, String]) -> String raise IncludeError
 
+pub fn export_symbols(SourceFile) -> SourceFile raise ResolveError
+
 pub fn mask_to_width(Int64, UInt64) -> UInt64
 
 pub fn parse_header(Bytes) -> Header raise DtbError

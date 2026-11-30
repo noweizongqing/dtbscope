@@ -16,7 +16,12 @@ enum Mode {
   /// Decode a blob and print it as device tree source.
   Decompile(String)
   /// Compile a source file to a blob.
-  Compile(input~ : String, output~ : String)
+  ///
+  /// `symbols` is dtc's `-@`: export every label into a `/__symbols__` node so
+  /// that an overlay written later can name these nodes by label. Off by
+  /// default because the node changes the bytes, and a blob built without it
+  /// has to stay comparable to `dtc` without the flag.
+  Compile(input~ : String, output~ : String, symbols~ : Bool)
   /// Compile with `/plugin/` handling, producing a .dtbo.
   CompileOverlay(input~ : String, output~ : String)
   /// Apply an overlay to a base tree and write the merged blob.
@@ -43,6 +48,7 @@ fn parse_args(args : Array[String]) -> Mode raise {
   let mut plugin = false
   let mut decompile = false
   let mut check = false
+  let mut symbols = false
   let mut node : String? = None
   let mut base : String? = None
   let mut i = 0
@@ -64,6 +70,8 @@ fn parse_args(args : Array[String]) -> Mode raise {
       decompile = true
     } else if arg == "--plugin" {
       plugin = true
+    } else if arg == "-@" || arg == "--symbols" {
+      symbols = true
     } else if arg == "-c" || arg == "--check" {
       check = true
     } else if arg == "-q" || arg == "--query" {
@@ -115,7 +123,7 @@ fn parse_args(args : Array[String]) -> Mode raise {
             if plugin {
               CompileOverlay(input=path, output=out)
             } else {
-              Compile(input=path, output=out)
+              Compile(input=path, output=out, symbols~)
             }
           (None, _) =>
             raise Failure("compiling needs -o <path>; use -d to dump instead")
@@ -154,7 +162,7 @@ fn main {
   }
   match mode {
     Help => println(usage())
-    Version => println("dtbscope 0.5.4")
+    Version => println("dtbscope 0.5.5")
     Check(path~, overlay~) => {
       let blob = @fs.read_file_to_bytes(path) catch {
         _ => {
@@ -310,11 +318,19 @@ fn main {
         }
       }
     }
-    Compile(input~, output~) => {
+    Compile(input~, output~, symbols~) => {
       let text = read_source(input)
       let blob = try {
         let file = @lib.parse_source(text)
-        @lib.encode_blob(@lib.resolve_references(file))
+        // One call, not two: `export_symbols` subsumes `resolve_references`
+        // and needs the unresolved source, since the reference order is what
+        // decides the numbering and the rewrite destroys it.
+        let resolved = if symbols {
+          @lib.export_symbols(file)
+        } else {
+          @lib.resolve_references(file)
+        }
+        @lib.encode_blob(resolved)
       } catch {
         e => {
           // The message has to say what went wrong; a generic "failed" here
@@ -352,18 +368,25 @@ fn error_text(e : Error) -> String {
 ///|
 /// Whether an argv entry is the program path rather than an argument.
 ///
-/// The name contains "dtbscope" and an argument that someone actually meant to
-/// pass would almost never be spelled that way, so this is a safe test in
-/// practice and a wrong answer still leaves a usable error rather than a
-/// misparse.
+/// The test is on the last path segment only. An earlier version asked whether
+/// the whole string contained "dtbscope", which is true of every file under a
+/// directory called `dtbscope` — that is, of every input this project's own
+/// scripts pass, since the checkout is named that. The CLI then ate the input
+/// path as a program name and reported "no input file". A file name is the only
+/// part that can identify the program, so it is the only part consulted.
 fn is_program_name(arg : String) -> Bool {
-  // A path to an executable or a script, never an argument a caller meant to
-  // pass: arguments are paths to .dts/.dtb files or flags.
-  let known = arg.contains("dtbscope")
-  let exe = arg.contains("main.exe")
-  let script = arg.contains("main.js")
-  let wasm = arg.contains("main.wasm")
-  let is_node = arg == "node" || arg.has_suffix("/node")
+  let mut start = 0
+  for i in 0..<arg.length() {
+    if arg.get_char(i).unwrap() == '/' {
+      start = i + 1
+    }
+  }
+  let last = arg[start:].to_owned()
+  let known = last == "dtbscope"
+  let exe = last == "main.exe"
+  let script = last == "main.js"
+  let wasm = last == "main.wasm"
+  let is_node = arg == "node" || last == "node"
   known || exe || script || wasm || is_node
 }
 
@@ -386,6 +409,7 @@ fn usage() -> String {
     #|
     #|  -d, --dump      decode a blob and print its tree
     #|  -D, --decompile decode a blob and print it as device tree source
+  #|  -@, --symbols   export labels into /__symbols__ as dtc -@ does
     #|  -c, --check     run the structural checks; exit 1 if any is an error
     #|  -q, --query     print one node's properties, by path or label-free path
     #|  -o, --output    write the compiled blob to a path
