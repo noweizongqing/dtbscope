@@ -89,11 +89,15 @@ fn parse_args(args : Array[String]) -> Mode raise {
     Some(path) =>
       if check {
         Check(path~, overlay=plugin)
-      } else if plugin {
-        // `--plugin` only changes how a tree is interpreted, and the one mode
-        // that interprets one is `--check`. Asking for it alone would be a
-        // silently ignored flag, so it is refused rather than dropped.
-        raise Failure("--plugin applies with --check; add -c")
+      } else if plugin && output is None {
+        // `--plugin` is meaningful in two modes: as a compilation target it
+        // selects the .dtbo writer (below, with `-o`), and as an input it tells
+        // the checker to skip rules that need a base tree. With neither `-o`
+        // nor `-c` there is nothing to apply it to, and dropping it silently
+        // would compile a plain blob for a plugin source.
+        raise Failure(
+          "--plugin needs -o to compile a .dtbo, or -c to check one",
+        )
       } else if node is Some(node_path) {
         Query(path~, node=node_path)
       } else if dump {
