@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Parser tests.
 //
 // Sources here are small hand-written cases that each isolate one rule.

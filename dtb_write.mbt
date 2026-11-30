@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Encoding a node tree into the flattened blob format.
 //
 // The writer is the inverse of `header.mbt` and `struct_block.mbt`: it lays out

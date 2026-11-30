@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Overlays: a tree that patches another tree.
 //
 // An overlay cannot know where the base tree put its nodes, so a reference in

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Tree dump: the flat `path` / `property = value` reading.
 //
 // Distinct from `dts_emit`, which produces source that dtc can compile back.

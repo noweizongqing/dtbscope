@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Syntax-level language features: expressions, the deletion and omission
 // directives, and `/include/`.
 //

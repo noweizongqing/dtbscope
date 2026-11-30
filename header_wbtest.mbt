@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Header tests.
 //
 // The fixtures under `internal/fixtures` are produced by dtc 1.8.1 and checked

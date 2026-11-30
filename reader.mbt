@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Bounds-checked reading of primitive values.
 //
 // Every function takes a cursor and returns the decoded value plus the

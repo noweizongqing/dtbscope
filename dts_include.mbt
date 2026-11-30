@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // `/include/` expansion.
 //
 // dtc's `/include/ "file"` is a textual include performed by the lexer, not by

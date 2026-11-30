@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // dtbscope — command line front end.
 //
 // The CLI stays thin: it reads bytes or text, calls the library, and writes

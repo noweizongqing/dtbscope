@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Structural check tests.
 //
 // The expected behaviour for every case here was read off dtc 1.8.1 by
@@ -491,5 +494,49 @@ test "check: a finding renders like dtc's line" {
   inspect(
     report.findings[0].to_string(),
     content="ERROR (duplicate_node_names): /dupe: Duplicate node name",
+  )
+}
+
+///|
+/// The node-name and property-name character sets are not the same.
+///
+/// `@` separates a unit address in a node name and is illegal in a property
+/// name; `#` is the reverse. Using one set for both either rejects every
+/// `#address-cells` in the tree or accepts `a@b = <1>`, and neither shows up
+/// unless a test uses a blob carrying the characters — the source parser
+/// refuses them, so the blob has to be built as a node tree.
+test "check: the two name character sets differ" {
+  let bad_node : Node = { name: "a#b", properties: [], children: [], }
+  let bad_prop : Property = {
+    name: "a@b",
+    value: b"\x00\x00\x00\x01",
+    offset: 0L,
+  }
+  let root : Node = { name: "", properties: [bad_prop], children: [bad_node], }
+  let tree : Tree = { root, warnings: [], memreserves: [], }
+  let report = check_tree(tree, false)
+  inspect(has(report, "node_name_chars", "/a#b"), content="true")
+  inspect(has(report, "property_name_chars", "/:a@b"), content="true")
+}
+
+///|
+/// A legal name uses neither rule.
+///
+/// The control: `#address-cells` is legal on a property and `cpu@0` is legal
+/// on a node, so a checker that applied one set to both would fail here.
+test "check: legal names pass both rules" {
+  let cpu : Node = { name: "cpu@0", properties: [], children: [], }
+  let cells : Property = {
+    name: "#address-cells",
+    value: b"\x00\x00\x00\x01",
+    offset: 0L,
+  }
+  let root : Node = { name: "", properties: [cells], children: [cpu], }
+  let tree : Tree = { root, warnings: [], memreserves: [], }
+  let report = check_tree(tree, false)
+  inspect(has(report, "node_name_chars", "/cpu@0"), content="false")
+  inspect(
+    has(report, "property_name_chars", "/:#address-cells"),
+    content="false",
   )
 }

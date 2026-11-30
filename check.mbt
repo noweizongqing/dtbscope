@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Structural checks over a finished tree.
 //
 // These are the questions you ask about a blob you did not build: a `.dtb` read

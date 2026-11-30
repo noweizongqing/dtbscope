@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Reference resolution and phandle assignment.
 //
 // A source file names nodes two ways: a label (`intc: interrupt-controller {`)

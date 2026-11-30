@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // The flattened device tree header.
 //
 // A blob starts with a 40-byte header that frames four blocks. Reading it is

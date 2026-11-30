@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 韦宗庆
+
 # Builds the browser demo.
 #
 # The MoonBit JS backend writes an ES module and a runtime next to it, so the

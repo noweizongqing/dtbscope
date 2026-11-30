@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Regression tests for constructs the kernel trees use and this project did
 // not accept.
 //
@@ -507,4 +510,218 @@ test "kernel: the name property is dropped when writing" {
       inspect(c.properties[1].name, content="reg")
     }
   }
+}
+
+///|
+/// A node referenced twice takes one phandle number, not two.
+///
+/// The numbering is by first appearance, so the second reference to the same
+/// node must not consume an id. Without the deduplication every later node
+/// shifts by one and the whole tail of the tree is numbered wrong.
+test "kernel: a repeated reference takes one phandle number" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  #address-cells = <1>;
+      #|  #size-cells = <1>;
+      #|  a: first { compatible = "x"; };
+      #|  b: second { compatible = "x"; };
+      #|  users {
+      #|    one = <&a &a &b>;
+      #|  };
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  for c in tree.root.children {
+    if c.name == "users" {
+      for p in c.properties {
+        if p.name == "one" {
+          // Three cells: 1, 1, 2 — the repeated `&a` does not take a number.
+          let cell = fn(i) {
+            (p.value.at(i * 4).to_int() << 24) |
+            (p.value.at(i * 4 + 1).to_int() << 16) |
+            (p.value.at(i * 4 + 2).to_int() << 8) |
+            p.value.at(i * 4 + 3).to_int()
+          }
+          inspect(cell(0), content="1")
+          inspect(cell(1), content="1")
+          inspect(cell(2), content="2")
+        }
+      }
+    }
+  }
+}
+
+///|
+/// A label that only a removed node carried does not resolve.
+///
+/// Keeping the node's slot is what preserves ordering, but the node is not part
+/// of the tree. A label table that walked the slot would bind a name the blob
+/// cannot honour, and a reference to it would compile into a phandle that
+/// points at nothing.
+test "kernel: a label from a removed node is not bound" {
+  let outcome = try {
+    let _ = compile(
+      (
+        #|/dts-v1/;
+        #|/ {
+        #|  #address-cells = <1>;
+        #|  #size-cells = <1>;
+        #|  box: holder { gone: inner { reg = <0 1>; }; };
+        #|};
+        #|/delete-node/ &box;
+        #|/ {
+        #|  user { x = <&gone>; };
+        #|};
+      ),
+    )
+    "compiled"
+  } catch {
+    _ => "rejected"
+  }
+  inspect(outcome, content="rejected")
+}
+
+///|
+/// A property an overlay adds goes in front of the base tree's, newest first.
+///
+/// libfdt's `fdt_add_property_` splices at `fdt_check_node_offset_`, which is
+/// the position of the node's first property, so successive additions each land
+/// at the front and come out reversed. Appending them instead produces a tree
+/// that decodes to the same set of properties in a different order — invisible
+/// unless the bytes or the order are compared.
+test "kernel: an overlay's new properties are inserted at the front" {
+  let base_src =
+    #|/dts-v1/;
+    #|/ {
+    #|  uart0: serial@1000 {
+    #|    compatible = "ns16550a";
+    #|    reg = <0x1000 0x100>;
+    #|    status = "disabled";
+    #|  };
+    #|};
+  let plug_src =
+    #|/dts-v1/;
+    #|/plugin/;
+    #|&uart0 {
+    #|  newprop1 = <1>;
+    #|  newprop2 = <2>;
+    #|};
+  // The base has to export `uart0`, which only `build_overlay` on a tree that
+  // carries `/__symbols__` does; the CLI path uses dtc's `-@` for the same
+  // thing. Building it here means the test does not need dtc at run time.
+  let base_file = parse_source(base_src)
+  let base_tree = parse_tree(encode_blob(resolve_references(base_file)))
+  let plug_file = parse_source(plug_src)
+  let plug_tree = parse_tree(encode_blob(build_overlay(plug_file)))
+  let overlay = parse_overlay(plug_tree)
+  let merged = apply_overlay(with_symbols(base_tree), overlay)
+  for c in merged.root.children {
+    if c.name == "serial@1000" {
+      inspect(c.properties.length(), content="5")
+      // Newest first, then the base tree's own order.
+      inspect(c.properties[0].name, content="newprop2")
+      inspect(c.properties[1].name, content="newprop1")
+      inspect(c.properties[2].name, content="compatible")
+    }
+  }
+}
+
+///|
+/// Adds a `__symbols__` node so `apply_overlay` can resolve `&uart0`.
+///
+/// The real producer is dtc's `-@`, which this library does not implement; the
+/// table it writes is one property per label, holding the node's path.
+fn with_symbols(tree : Tree) -> Tree {
+  let path = "/serial@1000"
+  let bytes : Array[Byte] = []
+  for i in 0..<path.length() {
+    bytes.push(path.get_char(i).unwrap().to_int().to_byte())
+  }
+  bytes.push((0 : Int32).to_byte())
+  let symbols : Node = {
+    name: "__symbols__",
+    properties: [
+      { name: "uart0", value: Bytes::from_array(bytes), offset: 0L, },
+    ],
+    children: [],
+  }
+  { ..tree, root: { ..tree.root, children: tree.root.children + [symbols], }, }
+}
+
+///|
+/// A node declared twice through patch blocks keeps both labels.
+///
+/// The second `&sram { second: shm@100 { } }` merges into the node the first
+/// one declared. Replacing the node's label list with the incoming one drops
+/// `first`, and the second patch then cannot even find `&sram` — the failure is
+/// reported against the *patch target*, not against the dropped label, which
+/// makes it hard to trace back. dtc keeps both.
+test "kernel: a node merged twice keeps both labels" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  #address-cells = <1>;
+      #|  #size-cells = <1>;
+      #|  sram: sram@0 { compatible = "mmio-sram"; };
+      #|};
+      #|&sram {
+      #|  first: shm@100 { reg = <0x100 0x80>; };
+      #|};
+      #|&sram {
+      #|  second: shm@100 { another = <1>; };
+      #|};
+      #|/ {
+      #|  user { link = <&first>; };
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  for c in tree.root.children {
+    if c.name == "sram@0" {
+      inspect(c.children.length(), content="1")
+      // Both properties survive on the one node, so the merge found it.
+      inspect(c.children[0].properties.length() >= 2, content="true")
+    }
+    if c.name == "user" {
+      // `&first` resolved, which only happens if the label survived the merge.
+      inspect(c.properties[0].value.length(), content="4")
+    }
+  }
+}
+
+///|
+/// Decompiling an overlay restores `/plugin/` and the label references.
+///
+/// A `.dtbo` stores `0xffffffff` where the source said `&uart0`, and records the
+/// label in `/__fixups__`. Printing the placeholder instead of the label
+/// produces source that compiles back to a different blob — the reference is
+/// gone — and leaving out `/plugin/` drops the marker that makes the file an
+/// overlay at all. Both were wrong before this test existed; neither showed up
+/// in the compile direction, which is why the round trip has to be checked in
+/// both.
+test "kernel: decompiling an overlay restores plugin and labels" {
+  let blob = @fs.read_file_to_bytes("internal/fixtures/overlay-uart.dtbo")
+  let text = emit_source(parse_tree(blob))
+  inspect(text.has_prefix("/dts-v1/;\n/plugin/;\n"), content="true")
+  inspect(text.contains("target = <&uart0>"), content="true")
+  inspect(text.contains("interrupt-parent = <&intc>"), content="true")
+  inspect(text.contains("0xffffffff"), content="false")
+  // The table itself stays: dtc prints it, and the loader needs it.
+  inspect(text.contains("__fixups__"), content="true")
+}
+
+///|
+/// A plain tree carries no `/plugin/` line.
+///
+/// The control: emitting the marker unconditionally would pass the test above
+/// and break every ordinary dump.
+test "kernel: a plain blob gets no plugin marker" {
+  let blob = @fs.read_file_to_bytes("internal/fixtures/minimal.dtb")
+  let text = emit_source(parse_tree(blob))
+  inspect(text.has_prefix("/dts-v1/;\n\n"), content="true")
+  inspect(text.contains("/plugin/"), content="false")
 }

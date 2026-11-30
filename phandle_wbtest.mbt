@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Reference resolution tests.
 //
 // The numbering has to match dtc's, or a blob that parses fine points at the

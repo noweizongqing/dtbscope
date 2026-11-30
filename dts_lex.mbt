@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Token scanning for the device tree source format.
 //
 // Kept apart from the token types so that the types can be read without the

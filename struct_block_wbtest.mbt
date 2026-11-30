@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Struct block tests.
 //
 // The expected shapes are transcribed from `dtc -I dtb -O dts` on the same

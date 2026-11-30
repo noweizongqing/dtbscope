@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Lexical analysis of the device tree source format.
 //
 // The scanner produces tokens and records the line and column of each one, so

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // WebAssembly entry points.
 //
 // A browser caller cannot pass MoonBit's own `Bytes` or `String` across the

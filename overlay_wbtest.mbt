@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Overlay tests.
 //
 // Building an overlay is the half of the feature that dtc can check directly:

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Source emitter tests.
 //
 // The assertion is byte equality with `dtc -I dtb -O dts` on the same blob.

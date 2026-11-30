@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Bounds tests.
 //
 // Every read in the library funnels through `Bounds::require`, and the caller

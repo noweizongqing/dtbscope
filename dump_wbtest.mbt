@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Tree dump tests.
 //
 // The dump is a reading aid rather than source, so there is no dtc output to

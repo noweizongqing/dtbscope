@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Arithmetic expressions in cell values.
 //
 // dtc evaluates `( ... )` at parse time, so the blob carries a number and the

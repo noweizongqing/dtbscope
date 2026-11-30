@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // dtbscope — device tree compiler and inspector in pure MoonBit.
 //
 // This file holds the vocabulary shared by every parser in the module: the

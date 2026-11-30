@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Encoder tests.
 //
 // The comparison is byte-for-byte against dtc's output for the same source.
@@ -339,4 +342,54 @@ test "the merge-delete fixture compiles to dtc's bytes" {
   if verdict != "identical" {
     raise Failure(verdict)
   }
+}
+
+///|
+/// A name that is the tail of an entry already stored reuses that entry's bytes.
+///
+/// The strings block is NUL-terminated, so `cache-size` can be served by the
+/// tail of `i-cache-size`. dtc does this and skipping it is invisible in the
+/// decoded tree: the blob is simply larger. It only shows in a byte
+/// comparison, which is why this test asserts on the offsets rather than on a
+/// round trip.
+test "a suffix of a stored name reuses its offset" {
+  let table = StringTable::new()
+  let long = table.intern("i-cache-size")
+  let short = table.intern("cache-size")
+  // `cache-size` starts two bytes into `i-cache-size`.
+  inspect(short, content="\{long + 2}")
+  // The block holds one entry, not two: "i-cache-size" is 12 characters plus
+  // its NUL.
+  inspect(table.to_bytes().length(), content="13")
+}
+
+///|
+/// A name that is *not* a tail still gets its own entry.
+///
+/// The control for the test above: without it, a table that returned 0 for
+/// everything would pass.
+test "a name that is not a suffix gets its own entry" {
+  let table = StringTable::new()
+  let first = table.intern("i-cache-size")
+  let second = table.intern("d-cache-size")
+  inspect(first, content="0")
+  inspect(second == first, content="false")
+  // Two entries of 13 bytes each.
+  inspect(table.to_bytes().length(), content="26")
+}
+
+///|
+/// The first match wins when two entries share the tail.
+///
+/// `i-cache-size` and `d-cache-size` both end in `cache-size`. Taking the last
+/// match pointed every `cache-size` at the second entry, and the block came out
+/// the same size while the offsets in the struct block differed.
+test "the first matching suffix wins" {
+  let table = StringTable::new()
+  let first = table.intern("i-cache-size")
+  let second = table.intern("d-cache-size")
+  let short = table.intern("cache-size")
+  inspect(second > first, content="true")
+  // The tail of the first entry, not the second.
+  inspect(short, content="\{first + 2}")
 }

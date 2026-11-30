@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 韦宗庆
+
 # Regenerates the checked-in device tree fixtures from their sources.
 #
 # Fixtures are compiled once and committed so that `moon test` runs without

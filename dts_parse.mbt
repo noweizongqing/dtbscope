@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 韦宗庆
+
 // Parser for the device tree source format.
 //
 // The grammar this covers is the subset that firmware sources actually use:
