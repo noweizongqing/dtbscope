@@ -89,11 +89,10 @@ file is not. The stronger test is the kernel tree: each `.dts` under
 `arch/arm64/boot/dts` is run through `cpp`, then through both compilers, and the
 two blobs are compared byte for byte.
 
-324 of the 1 666 board files compile through `cpp` and `dtc` at all — the rest
+1 489 of the 1 666 board files compile through `cpp` and `dtc` at all — the rest
 need headers outside what a partial checkout has, or are configuration stubs.
-All 324 produce a blob identical to dtc's. The first run passed 49 of them; the
-other 275 failed, and each failure was a construct the kernel uses and this
-library did not accept:
+**All 1 489 produce a blob identical to dtc's.** The first run passed 49; every
+other failure was a construct the kernel uses and this library did not accept:
 
 | Construct | What went wrong |
 |---|---|
