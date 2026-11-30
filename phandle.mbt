@@ -100,6 +100,13 @@ fn collect_labels(
     None => ()
   }
   for child in node.children {
+    // A deleted node keeps its place in the list so that a later declaration
+    // merges into that slot, but it is not part of the tree any more: dtc's
+    // `get_node_by_label` skips a node with `deleted` set, so a label that only
+    // the removed declaration carried does not resolve.
+    if child.is_delete {
+      continue
+    }
     collect_labels(child, join_path(path, child.name), table)
   }
 }
@@ -196,6 +203,9 @@ fn collect_referenced_paths(
     collect_parts(prop.value.parts, table, acc, in_aliases)
   }
   for child in node.children {
+    if child.is_delete {
+      continue
+    }
     collect_referenced_paths(child, table, acc)
   }
 }
@@ -274,6 +284,9 @@ fn collect_reference_order(
     }
   }
   for child in node.children {
+    if child.is_delete {
+      continue
+    }
     collect_reference_order(child, table, order)
   }
 }
@@ -354,12 +367,19 @@ fn rewrite_node(
             parts: [Cells([value.reinterpret_as_int().to_uint64()])],
           },
           span: Span::{ line: 0, column: 0, },
+          is_delete: false,
         })
       }
     None => ()
   }
   let children : Array[SourceNode] = []
   for child in node.children {
+    // A deleted child holds its slot for ordering only; rewriting it would
+    // resolve references the blob is not going to contain and fail a file dtc
+    // accepts.
+    if child.is_delete {
+      continue
+    }
     children.push(
       rewrite_node(child, join_path(path, child.name), table, assigned),
     )

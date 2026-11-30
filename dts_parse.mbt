@@ -123,6 +123,15 @@ pub(all) struct SourceProperty {
   value : Value
   /// Where the name appeared.
   span : Span
+  /// Whether a `/delete-node/` removed this property.
+  ///
+  /// A deleted property stays in the list so that its *position* survives: a
+  /// block deleted and then re-declared with the same properties in a different
+  /// order keeps the order of the first declaration, because dtc flags each
+  /// property instead of unlinking it and the merge then finds the slot.
+  /// Dropping it here reordered `dmas` and `dma-names` on every `sai` node in
+  /// the i.MX8 tree.
+  is_delete : Bool
 }
 
 ///|
@@ -310,12 +319,18 @@ pub fn parse_source(source : String) -> SourceFile raise ParseError {
   let patches : Array[Fragment] = []
   while !parser.at_eof() {
     if parser.is_slash_directive("dts-v1") {
-      if saw_version {
-        raise BadValue(
-          detail="/dts-v1/ appears more than once",
-          span=parser.current.span,
-        )
-      }
+      // A repeated `/dts-v1/` is accepted here, not rejected.
+      //
+      // dtc reports "syntax error" when the directive appears twice in one
+      // file, but that is its lexer refusing the second token. After `cpp` has
+      // spliced in a `.dtsi`, the same repeated directive is ordinary: every
+      // `arch/*/boot/dts/*.dtsi` in the kernel repeats `/dts-v1/;` at its top,
+      // and dtc compiles the preprocessed result without complaint because its
+      // lexer sees the directive only where the grammar expects it.
+      //
+      // This library's input *is* the preprocessed text — cpp is explicitly out
+      // of scope — so refusing the repeat would reject a large share of the
+      // kernel's board files for a rule that only holds before preprocessing.
       parser.consume_directive("dts-v1")
       parser.expect_kind(Semicolon, "';' after /dts-v1/")
       parser.advance()
@@ -481,6 +496,49 @@ fn check_duplicate_children(node : SourceNode) -> Unit raise ParseError {
 }
 
 ///|
+/// Resolves what sat between the braces of `&{ ... }` to an absolute path.
+///
+/// Two forms arrive here. `&{/a/b}` starts with a slash and is already
+/// absolute. `&{label/a/b}` names a label and then a path under the node that
+/// label is bound to, which is how the kernel reaches a node a patch block
+/// declared: at the point the directive is written there is no absolute path to
+/// it yet. An unknown label is an error rather than a path that quietly names
+/// nothing.
+fn resolve_braced_path(
+  labels : Map[String, String],
+  inner : String,
+) -> String raise ParseError {
+  if inner.has_prefix("/") {
+    return inner
+  }
+  // The label is everything up to the first slash; the rest is relative.
+  let mut cut = inner.length()
+  for i in 0..<inner.length() {
+    if inner.get_char(i).unwrap() == '/' {
+      cut = i
+      break
+    }
+  }
+  let label = inner[:cut].to_owned()
+  let rest = if cut < inner.length() { inner[cut:].to_owned() } else { "" }
+  match labels.get(label) {
+    Some(base) =>
+      // A base of `/` and a rest of `/a` must not join to `//a`, which no path
+      // comparison would match.
+      if base == "/" {
+        rest
+      } else {
+        base + rest
+      }
+    None =>
+      raise BadValue(detail="reference names unknown label '\{label}'", span={
+        line: 1,
+        column: 1,
+      })
+  }
+}
+
+///|
 /// Applies one top-level `/delete-node/ &label;` or `&{/path};` to the tree
 /// built so far.
 ///
@@ -497,7 +555,7 @@ fn apply_reference_deletion(
   let labels = collect_label_paths(root)
   let target = marker.name
   let path = if target.has_prefix("&{") {
-    target[2:target.length() - 1].to_owned()
+    resolve_braced_path(labels, target[2:target.length() - 1].to_owned())
   } else if target.has_prefix("&") {
     let label = target[1:].to_owned()
     match labels.get(label) {
@@ -736,7 +794,7 @@ fn Parser::parse_property(
   }
   self.expect_kind(Semicolon, "';' after a property value")
   self.advance()
-  { name, value, span, }
+  { name, value, span, is_delete: false, }
 }
 
 ///|
@@ -939,11 +997,19 @@ fn Parser::parse_reference(self : Parser) -> ValuePart raise ParseError {
     }
     LBrace => {
       self.advance()
+      // `&{/a/b}` is an absolute path and `&{label/a/b}` is relative to a
+      // label, and dtc treats them differently. Both are legal: the kernel
+      // writes `&{noc_opp_table/opp-1000000000}` to reach a node inside a
+      // patch block's subtree, where no absolute path exists yet. Prefixing
+      // the relative form with `/` — which is what this did — turns it into a
+      // path that does not exist and fails the file.
+      let absolute = same_kind(self.current.kind, Slash)
       let parts : Array[String] = []
       while !self.at_eof() {
         if same_kind(self.current.kind, RBrace) {
           self.advance()
-          return PathRef("/" + join_segments(parts))
+          let joined = join_segments(parts)
+          return PathRef(if absolute { "/" + joined } else { joined })
         }
         match self.current.kind {
           Ident(seg) => {
@@ -1507,7 +1573,10 @@ fn collect_delete_paths(
     }
     let target = child.name
     if target.has_prefix("&{") {
-      acc.set(target[2:target.length() - 1].to_owned(), true)
+      acc.set(
+        resolve_braced_path(labels, target[2:target.length() - 1].to_owned()),
+        true,
+      )
     } else if target.has_prefix("&") {
       let label = target[1:].to_owned()
       match labels.get(label) {
@@ -1783,9 +1852,30 @@ fn merge_source_node(node : SourceNode, patch : SourceNode) -> SourceNode {
   for incoming in patch.children {
     children = absorb_child(children, incoming)
   }
+  // Labels are unioned, not replaced. dtc keeps the label list on the node it
+  // merges into and appends the incoming node's labels to it, so
+  //
+  //   sram: sram@0 { ... }         // labelled here
+  //   &sram { lpri0: sram@1 { }; } // and labelled again here
+  //
+  // leaves both labels bound and the later reference resolves. Taking the old
+  // list and dropping the patch's unbinds `lpri0`, which is the shape a board
+  // file uses whenever a patch block adds a label to a node it also declares.
+  let labels : Array[String] = node.labels.copy()
+  for label in patch.labels {
+    let mut seen = false
+    for existing in labels {
+      if existing == label {
+        seen = true
+      }
+    }
+    if !seen {
+      labels.push(label)
+    }
+  }
   // Merging into a node revives it if it had been deleted, which is dtc's
   // `old_node->deleted = 0` at the top of `merge_nodes`.
-  { ..node, properties, children, is_delete: false, }
+  { ..node, labels, properties, children, is_delete: false, }
 }
 
 ///|
@@ -1847,8 +1937,30 @@ fn absorb_child(
 /// The node itself stays in the list rather than being unlinked, so a later
 /// declaration of the same name still finds it and merges into it. dtc's
 /// `merge_nodes` clears the flag on the way in, which is what "revives" means.
+/// The children are flagged rather than dropped, which is the part that
+/// preserves ordering: dtc's `delete_node` marks each child `deleted` and
+/// leaves it in the list, so a later declaration that restates `a`, `b` and `c`
+/// in a different order merges each into the slot it already occupies and only
+/// genuinely new nodes go to the end. Clearing the list here reordered every
+/// child of a block that a `/delete-node/` had removed and then a later root
+/// block re-declared, which `qcs8550` and its siblings in the kernel tree do.
+///
+/// A flagged child is skipped when the tree is written, so it does not reach
+/// the blob; it is kept only as the position its name owns.
 fn strip_deleted(node : SourceNode) -> SourceNode {
-  { ..node, is_delete: true, labels: [], properties: [], children: [], }
+  let children : Array[SourceNode] = []
+  for c in node.children {
+    children.push(strip_deleted(c))
+  }
+  // Properties keep their slots for the same reason, and the flag is what the
+  // writer skips. dtc marks each property `deleted` and leaves it in the list,
+  // so re-declaring the same names in a different order fills the slots that
+  // already exist instead of appending in the new order.
+  let properties : Array[SourceProperty] = []
+  for p in node.properties {
+    properties.push({ ..p, is_delete: true, })
+  }
+  { ..node, is_delete: true, labels: [], properties, children, }
 }
 
 ///|
