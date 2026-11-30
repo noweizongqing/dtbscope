@@ -108,6 +108,8 @@ library did not accept:
 | delete then restate a property | `/delete-property/` unlinked instead of flagging, so the replacement moved to the end |
 | a reference in a removed node | still took a phandle number, so two nodes exchanged values |
 | `/delete-property/` in one body | removed in a plain body, where dtc ignores it |
+| `4g-lte-pwren` | the scanner read the leading digits as a number |
+| `name = "rfkill"` | kept in the blob where dtc omits it |
 
 The last one is worth naming because it is invisible in the output: `cache-size`
 can be served by the tail of `i-cache-size`, and not doing so produces a blob
@@ -119,11 +121,11 @@ round-trip through `dtc -O dts`.
 
 | Part | Lines |
 |---|---|
-| Library | 7 717 |
-| Tests (`*_wbtest.mbt`) | 3 618 |
+| Library | 7 765 |
+| Tests (`*_wbtest.mbt`) | 3 674 |
 | CLI and browser entry points | 493 |
 
-142 tests. `moon check --deny-warn` and `moon fmt --check` are clean.
+144 tests. `moon check --deny-warn` and `moon fmt --check` are clean.
 
 ## Performance
 
