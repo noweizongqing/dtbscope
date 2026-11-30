@@ -200,6 +200,12 @@ fn collect_referenced_paths(
   // alias names is not omitted.
   let in_aliases = node.name == "aliases"
   for prop in node.properties {
+    // A removed property is not written, so whatever it named is not kept
+    // alive against `/omit-if-no-ref/` and a label only it mentioned need not
+    // resolve.
+    if prop.is_delete {
+      continue
+    }
     collect_parts(prop.value.parts, table, acc, in_aliases)
   }
   for child in node.children {
@@ -274,12 +280,25 @@ fn collect_reference_order(
   table : LabelTable,
   order : Array[String],
 ) -> Unit raise ResolveError {
+  // A node removed by `/delete-node/` contributes no references at all, and
+  // neither does anything under it. dtc assigns phandle numbers while walking
+  // the tree it is going to write, so a reference that only survives inside a
+  // removed node never takes a number — counting it shifted every later
+  // assignment and pointed references at the wrong nodes.
+  if node.is_delete {
+    return
+  }
   // Neither the aliases nor a node's own labels make a reference. Walking the
   // properties before the children matches source order closely enough: dtc
   // resolves in file order, and properties are written before children in
   // every source this has been checked against.
   if node.name != "aliases" {
     for prop in node.properties {
+      // Neither does a removed property: its reference dies with it, and dtc
+      // never assigns a number to a target only a removed property named.
+      if prop.is_delete {
+        continue
+      }
       collect_order_value(prop.value.parts, table, order)
     }
   }
@@ -348,6 +367,14 @@ fn rewrite_node(
   // resolves the path at boot.
   let in_aliases = node.name == "aliases"
   for prop in node.properties {
+    // A property a `/delete-node/` removed keeps its slot for ordering but is
+    // not written, so its references are never resolved. Rewriting them anyway
+    // failed on a label only the removed declaration mentioned, which dtc
+    // accepts: the reference dies with the property.
+    if prop.is_delete {
+      properties.push(prop)
+      continue
+    }
     let parts = if in_aliases {
       rewrite_alias_parts(prop.value.parts, table)
     } else {

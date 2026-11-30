@@ -202,6 +202,7 @@ pub(all) struct Fragment {
   target : ValuePart
   span : Span
   node : SourceNode
+  patch_labels : Array[String]
 }
 
 pub(all) struct Header {

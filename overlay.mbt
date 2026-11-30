@@ -78,6 +78,7 @@ pub fn build_overlay(file : SourceFile) -> SourceFile raise OverlayError {
       name: "target",
       value: Value::{ parts: [fragment.target], },
       span: fragment.span,
+      is_delete: false,
     }
     fragments.push({
       name,
@@ -254,6 +255,7 @@ fn build_fixup_node(fixups : Array[(String, String)]) -> SourceNode {
           name: label,
           value: Value::{ parts: [Text(joined)], },
           span: Span::{ line: 0, column: 0, },
+          is_delete: false,
         })
       }
       None => ()

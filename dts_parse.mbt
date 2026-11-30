@@ -148,6 +148,12 @@ pub(all) struct Fragment {
   span : Span
   /// The properties and children the patch adds.
   node : SourceNode
+  /// Labels written in front of the target, as in `m2_usdhc: &usdhc1 { }`.
+  ///
+  /// They bind to the *target* node, not to the patch: dtc adds them to the
+  /// node it merges into, which is why a later `&m2_usdhc` resolves. A board
+  /// file uses this to give a node a second, board-local name.
+  patch_labels : Array[String]
 }
 
 ///|
@@ -739,7 +745,7 @@ fn Parser::parse_node(
   // One body parser for both: a root node and a child node differ only in how
   // the name was decided, and keeping two copies meant the directives added
   // below landed in one of them.
-  self.parse_node_body(node_name)
+  self.parse_node_body(node_name, false)
 }
 
 ///|
@@ -1117,7 +1123,12 @@ fn Parser::parse_bits(self : Parser) -> ValuePart raise ParseError {
 /// The token after `&` is either an identifier or `{`, and a plain reference
 /// never appears at top level, so seeing `&` here is unambiguous.
 fn Parser::starts_fragment(self : Parser) -> Bool {
-  same_kind(self.current.kind, Amp)
+  // `&target { }`, and also `label: &target { }` — the same construct with a
+  // board-local name on the target. The labelled form is recognised by the
+  // identifier alone and confirmed when the colon is read; a stray identifier
+  // that turns out not to be a label reports the end-of-file error the caller
+  // would otherwise have reported, only one token later.
+  same_kind(self.current.kind, Amp) || self.current.kind is Ident(_)
 }
 
 ///|
@@ -1127,9 +1138,19 @@ fn Parser::starts_fragment(self : Parser) -> Bool {
 /// children and nested labels all behave the same inside a patch.
 fn Parser::parse_fragment(self : Parser) -> Fragment raise ParseError {
   let span = self.current.span
+  // Zero or more labels may sit in front of the `&`. `label: &target { }`
+  // gives the target a board-local name; the labels go on the node that is
+  // merged into, which is what makes a later reference to them resolve.
+  let patch_labels : Array[String] = []
+  while !self.at_eof() && self.current.kind is Ident(_) {
+    let (label, _) = self.take_ident("a label")
+    self.expect_kind(Colon, "':' after the label")
+    self.advance()
+    patch_labels.push(label)
+  }
   let target = self.parse_reference()
-  let node = self.parse_node_body("__overlay__")
-  { target, span, node, }
+  let node = self.parse_node_body("__overlay__", true)
+  { target, span, node, patch_labels, }
 }
 
 ///|
@@ -1140,6 +1161,7 @@ fn Parser::parse_fragment(self : Parser) -> Fragment raise ParseError {
 fn Parser::parse_node_body(
   self : Parser,
   name : String,
+  in_patch : Bool,
 ) -> SourceNode raise ParseError {
   self.expect_kind(LBrace, "'{' opening the node body")
   self.advance()
@@ -1206,7 +1228,39 @@ fn Parser::parse_node_body(
           continue
         }
         Some("delete-property") => {
-          deletes.push(self.parse_delete_property())
+          let name = self.parse_delete_property()
+          // In a plain node body the directive is a no-op: a body that declares
+          // properties is not patching anything, so there is nothing to remove.
+          // In a patch it applies, and when the same body already stated the
+          // property dtc removes it immediately — the grammar applies each line
+          // as it is read, so the property is gone and the references inside it
+          // never resolve. Recording a deletion instead let a later merge
+          // reintroduce the property and the reference then failed.
+          let mut found = false
+          if in_patch {
+            for i in 0..<properties.length() {
+              if properties[i].name == name {
+                found = true
+              }
+            }
+          }
+          if found {
+            let kept : Array[SourceProperty] = []
+            for prop in properties {
+              if prop.name != name {
+                kept.push(prop)
+              }
+            }
+            properties.clear()
+            for prop in kept {
+              properties.push(prop)
+            }
+          }
+          // The deletion is recorded either way. Dropping it because the same
+          // body also stated the property left the copy that the node already
+          // had, so `&s { p = <1>; /delete-property/ p; }` came out with `p`
+          // still on the node.
+          deletes.push(name)
           continue
         }
         Some("omit-if-no-ref") => {
@@ -1726,7 +1780,52 @@ fn apply_patch_now(
         column: 1,
       })
   }
-  merge_source_path(root, path, patch.node)
+  let merged = merge_source_path(root, path, patch.node)
+  if patch.patch_labels.length() == 0 {
+    return merged
+  }
+  // The labels bind to the target, so they have to reach the node the patch
+  // merged into rather than the patch body, which is discarded.
+  add_labels_at_path(merged, path_segments(path), 0, patch.patch_labels)
+}
+
+///|
+/// Adds labels to the node a path names.
+///
+/// Used for `label: &target { }`, whose labels belong to the target rather than
+/// to the patch. An existing label is not duplicated, because the same name
+/// written twice on one node is a duplicate-label error that comes from
+/// elsewhere and should not be manufactured here.
+fn add_labels_at_path(
+  node : SourceNode,
+  segments : Array[String],
+  at : Int32,
+  labels : Array[String],
+) -> SourceNode {
+  if at >= segments.length() {
+    let merged : Array[String] = node.labels.copy()
+    for label in labels {
+      let mut seen = false
+      for existing in merged {
+        if existing == label {
+          seen = true
+        }
+      }
+      if !seen {
+        merged.push(label)
+      }
+    }
+    return { ..node, labels: merged, }
+  }
+  let children : Array[SourceNode] = []
+  for child in node.children {
+    if child.name == segments[at] {
+      children.push(add_labels_at_path(child, segments, at + 1, labels))
+    } else {
+      children.push(child)
+    }
+  }
+  { ..node, children, }
 }
 
 ///|
@@ -1820,15 +1919,18 @@ fn merge_source_node(node : SourceNode, patch : SourceNode) -> SourceNode {
   // place rather than dropping the old one and appending is what keeps the
   // property order stable: a node whose `compatible` is overridden keeps
   // `compatible` where it was rather than having it move to the end.
-  let mut properties : Array[SourceProperty] = node.properties.copy()
+  let properties : Array[SourceProperty] = node.properties.copy()
+  // `/delete-property/` flags rather than unlinks, for the same reason a node
+  // deletion does: a later property of the same name has to land in the slot
+  // the old one held. Removing it here appended the replacement to the end, so
+  // a patch that deletes and then re-adds `phy-handle` reordered it past
+  // `phy-connection-type`.
   for deleted in patch.deletes {
-    let kept : Array[SourceProperty] = []
-    for prop in properties {
-      if prop.name != deleted {
-        kept.push(prop)
+    for i in 0..<properties.length() {
+      if properties[i].name == deleted {
+        properties[i] = { ..properties[i], is_delete: true, }
       }
     }
-    properties = kept
   }
   for incoming in patch.properties {
     let mut replaced = false
