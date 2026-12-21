@@ -345,6 +345,34 @@ test "the merge-delete fixture compiles to dtc's bytes" {
 }
 
 ///|
+/// The incbin fixture compiles to dtc's bytes.
+///
+/// This one needs the file system on both sides: the value of `firmware` is
+/// the contents of `incbin-blob.bin`, so the reader is supplied here exactly
+/// as the CLI supplies it. The fixture covers the whole-file form, a slice
+/// with offset and length, an offset at end of file, and a byte string that
+/// spells the same bytes so the two encodings can be compared in the dump.
+test "the incbin fixture compiles to dtc's bytes" {
+  let src = @fs.read_file_to_string("internal/fixtures/incbin.dts")
+  let expanded = expand_source(src, "internal/fixtures/incbin.dts", path => {
+    let body = Ok(@fs.read_file_to_string(path)) catch { _ => Err("not found") }
+    body
+  })
+  let read = (path : String) => {
+    let data = Ok(@fs.read_file_to_bytes(path)) catch { _ => Err("not found") }
+    data
+  }
+  let mine = encode_blob(
+    resolve_references(parse_source_with_files(expanded, read)),
+  )
+  let expected = fixture_blob("incbin.dtb")
+  let verdict = first_difference(mine, expected)
+  if verdict != "identical" {
+    raise Failure(verdict)
+  }
+}
+
+///|
 /// A name that is the tail of an entry already stored reuses that entry's bytes.
 ///
 /// The strings block is NUL-terminated, so `cache-size` can be served by the

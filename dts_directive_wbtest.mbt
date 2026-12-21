@@ -745,3 +745,38 @@ test "a bare reference keeps an omit-if-no-ref node" {
     #|};
   inspect(tree_of_source(dropped).root.children.length(), content="0")
 }
+
+///|
+/// The origins table has one entry per line of the expanded text.
+///
+/// `/incbin/` resolves a relative path against the file the directive was
+/// written in, which it reads out of this table by line number. An entry per
+/// line that disagrees with the text would silently resolve a path against the
+/// wrong directory — and an empty include is the case that makes it easy to get
+/// wrong, since it contributes a line's worth of text and no lines of its own.
+test "include origins line up with the expanded text" {
+  let files : Map[String, String] = Map([
+    ("/a/one.dtsi", "/ { p1 = <1>; };\n/ { p2 = <2>; };"),
+    ("/a/empty.dtsi", ""),
+  ])
+  let read = (path : String) => {
+    match files.get(path) {
+      Some(body) => Ok(body)
+      None => Err("not found")
+    }
+  }
+  let expanded = expand_source(
+    "x1\n/include/ \"one.dtsi\"\ny1\n/include/ \"empty.dtsi\"\nz1\n", "/a/top.dts",
+    read,
+  )
+  let mut lines = 0
+  for i in 0..<expanded.text.length() {
+    if expanded.text.get_char(i).unwrap() == '\n' {
+      lines = lines + 1
+    }
+  }
+  inspect(lines, content="\{expanded.origins.length()}")
+  inspect(expanded.origins[0], content="/a/top.dts")
+  inspect(expanded.origins[1], content="/a/one.dtsi")
+  inspect(expanded.origins[2], content="/a/one.dtsi")
+}

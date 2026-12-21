@@ -459,9 +459,12 @@ test "kernel: delete-property differs between a body and a patch" {
 ///|
 /// A node name may begin with a digit.
 ///
-/// The kernel's pin tables name nodes `4g-lte-pwren`. The scanner has to tell
-/// that from a cell value, which it does by looking past the digits: a name
-/// continues into letters, `-`, `_` or a comma.
+/// The kernel's pin tables name nodes `4g-lte-pwren`. The scanner tells that
+/// from a cell value by where it is rather than by looking past the digits:
+/// after `{` or `;` a name is expected, and every other position is a value.
+/// Position is what dtc uses, and the difference is observable — a comma is a
+/// name character, so a lookahead rule that treated a digit run followed by
+/// `,` as a name read the `2,4` in `/incbin/("x",2,4)` as one identifier.
 test "kernel: a node name may begin with a digit" {
   let blob = compile(
     (
@@ -481,6 +484,33 @@ test "kernel: a node name may begin with a digit" {
       inspect(p.value.length(), content="12")
     }
   }
+}
+
+///|
+/// A number followed by a comma is a number and a comma, not one name.
+///
+/// This is the other half of the rule above. A comma can continue a name
+/// (`vendor,device`), so a scanner that decided by looking past the digits
+/// read `2,4` as a single identifier and every `/incbin/("file",offset,length)`
+/// written without a space after the comma failed to parse.
+test "kernel: a digit run followed by a comma is a number" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  cells = <1>, <2 3>;
+      #|  two,names = <1>;
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  for p in tree.root.properties {
+    if p.name == "cells" {
+      // Three cells: `1` from the first list, `2` and `3` from the second.
+      inspect(p.value.length(), content="12")
+    }
+  }
+  inspect(tree.root.properties[1].name, content="two,names")
 }
 
 ///|
@@ -630,7 +660,6 @@ test "kernel: an overlay's new properties are inserted at the front" {
     }
   }
 }
-
 
 ///|
 /// A node declared twice through patch blocks keeps both labels.

@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/dts-v1/;
+
+/ {
+	compatible = "dtbscope,incbin";
+	model = "dtbscope incbin board";
+
+	/* The whole file, the way a bootloader blob is usually embedded. */
+	firmware = /incbin/("incbin-blob.bin");
+
+	/* A slice of it: offset and length are the two optional arguments. */
+	firmware-tail = /incbin/("incbin-blob.bin", 4, 8);
+
+	/* An offset at end of file, which selects nothing rather than failing. */
+	firmware-past-end = /incbin/("incbin-blob.bin", 4096, 16);
+
+	/*
+	 * A byte string and a cell list, so the fixture shows that an incbin
+	 * value and a hand-written one produce the same bytes.
+	 */
+	same-bytes = [7f 45 4c 46 01 01 01 00];
+	as-cells = <0x7f454c46 0x01010100>;
+};

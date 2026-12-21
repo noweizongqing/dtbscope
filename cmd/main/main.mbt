@@ -162,7 +162,7 @@ fn main {
   }
   match mode {
     Help => println(usage())
-    Version => println("dtbscope 0.5.5")
+    Version => println("dtbscope 0.6.0")
     Check(path~, overlay~) => {
       let blob = @fs.read_file_to_bytes(path) catch {
         _ => {
@@ -270,9 +270,9 @@ fn main {
       println(trimmed)
     }
     CompileOverlay(input~, output~) => {
-      let text = read_source(input)
+      let expanded = read_source(input)
       let blob = try {
-        let file = @lib.parse_source(text)
+        let file = compile_expanded(expanded)
         @lib.encode_blob(@lib.build_overlay(file))
       } catch {
         e => {
@@ -319,9 +319,9 @@ fn main {
       }
     }
     Compile(input~, output~, symbols~) => {
-      let text = read_source(input)
+      let expanded = read_source(input)
       let blob = try {
-        let file = @lib.parse_source(text)
+        let file = compile_expanded(expanded)
         // One call, not two: `export_symbols` subsumes `resolve_references`
         // and needs the unresolved source, since the reference order is what
         // decides the numbering and the rewrite destroys it.
@@ -409,7 +409,7 @@ fn usage() -> String {
     #|
     #|  -d, --dump      decode a blob and print its tree
     #|  -D, --decompile decode a blob and print it as device tree source
-  #|  -@, --symbols   export labels into /__symbols__ as dtc -@ does
+    #|  -@, --symbols   export labels into /__symbols__ as dtc -@ does
     #|  -c, --check     run the structural checks; exit 1 if any is an error
     #|  -q, --query     print one node's properties, by path or label-free path
     #|  -o, --output    write the compiled blob to a path
@@ -429,14 +429,19 @@ fn usage() -> String {
 /// and the expansion passes it along: a `#include`-style lookup against the
 /// working directory would find a different file depending on where the caller
 /// ran the command.
-fn read_source(path : String) -> String {
+///
+/// The expansion is returned whole rather than as text: `/incbin/` reads a
+/// file whose bytes go into the blob, and it resolves that name against the
+/// file the directive was written in. After a splice the parser cannot tell
+/// which file that was, so it is carried along with the text.
+fn read_source(path : String) -> @lib.ExpandedSource {
   let text = @fs.read_file_to_string(path) catch {
     _ => {
       report(path + ": read failed")
       @env.exit(1)
     }
   }
-  @lib.expand_includes(text, path, target => {
+  @lib.expand_source(text, path, target => {
     let loaded = Ok(@fs.read_file_to_string(target)) catch {
       _ => Err("not found or unreadable")
     }
@@ -447,4 +452,21 @@ fn read_source(path : String) -> String {
       @env.exit(1)
     }
   }
+}
+
+///|
+/// Compiles an expanded source, reading `/incbin/` files from disk.
+///
+/// The reader is the same one the include expansion uses, and it is given an
+/// already-resolved path, so this only has to turn an OS error into the text
+/// the parser reports. Reading bytes rather than a string is deliberate:
+/// `incbin` data is arbitrary, and a `.bin` that is not valid UTF-8 is
+/// ordinary rather than exceptional.
+fn compile_expanded(expanded : @lib.ExpandedSource) -> @lib.SourceFile raise {
+  @lib.parse_source_with_files(expanded, target => {
+    let loaded = Ok(@fs.read_file_to_bytes(target)) catch {
+      _ => Err("not found or unreadable")
+    }
+    loaded
+  })
 }
