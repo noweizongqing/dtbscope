@@ -37,6 +37,7 @@ source.
 | Expressions `( ... )`: full C operator set and precedence | done |
 | `/include/` with cycle detection and relative paths | done |
 | `/bits/ 8`, `/bits/ 16`, `/bits/ 64` | done |
+| `/incbin/("file")`, `/incbin/("file", offset, length)` | done |
 | `/delete-node/`, `/delete-property/` | done |
 | `/omit-if-no-ref/` | done |
 | Top-level `&label { }` patches, multiple root blocks | done |
@@ -53,13 +54,13 @@ source.
 | Source emitter, byte-identical to dtc's dump | done |
 | Browser demo (JavaScript backend) | done |
 | DTS emitter (tree back to readable source) | done |
+| `/incbin/`, with offset and length | done |
 | C preprocessor and macros (`#include`, `#define`) | out of scope |
-| `/incbin/` | out of scope |
 
 ### Verified against dtc
 
 Every blob this module writes is compared byte for byte with dtc's output for
-the same source. Eight fixtures:
+the same source. Nine fixtures:
 
 | Fixture | Size | Nodes | What it covers |
 |---|---|---|---|
@@ -71,6 +72,7 @@ the same source. Eight fixtures:
 | `language` | 249 B | 3 | composes nine constructs at once: include, patch, delete-property, delete-node by reference, expression, label, unit address, boolean, text |
 | `realview-pb1176` | 9 983 B | 69 | ARM board from the Linux tree: aliases, dma-ranges, 14 phandles |
 | `merge-delete` | 523 B | 6 | the two `/delete-node/` forms and the merge rules they depend on |
+| `incbin` | 326 B | 1 | `/incbin/` whole-file and sliced, an offset at end of file, and a byte string spelling the same bytes |
 
 The other direction is checked the same way: `emit_source` on a blob produces
 the text `dtc -I dtb -O dts` prints, byte for byte. That includes the 559-line
@@ -162,16 +164,17 @@ dtc -q -I dtb -O dts -o /tmp/dtc.dts /tmp/out.dtb
 diff /tmp/round.dts /tmp/dtc.dts
 ```
 
-Eight fixtures. `minimal.dtb` is a flat board tree; `nested.dtb` has a CPU
+Nine fixtures. `minimal.dtb` is a flat board tree; `nested.dtb` has a CPU
 subtree, an interrupt controller with a phandle and a `ranges` property that
 encodes to nothing; `overlay-base` and `overlay-labels` are the two built with
 `-@`, so they carry `__symbols__` — this project's `-@`, byte-identical to
 dtc's; `overlay-uart` is the plugin that patches the
 first; `language` composes nine constructs at once; `merge-delete` pins the two
-`/delete-node/` forms and the merge rules behind them; `realview-pb1176` is the
-ARM RealView PB1176 from the Linux tree, 69 nodes with aliases, dma-ranges and
-14 phandles. Every one is compared byte for byte against dtc in the compile
-direction, and against `dtc -I dtb -O dts` in the other.
+`/delete-node/` forms and the merge rules behind them; `incbin` embeds a file
+whole, embeds a slice of it and asks for a range past its end; `realview-pb1176`
+is the ARM RealView PB1176 from the Linux tree, 69 nodes with aliases,
+dma-ranges and 14 phandles. Every one is compared byte for byte against dtc in
+the compile direction, and against `dtc -I dtb -O dts` in the other.
 
 The RealView source is stored in its preprocessed form. The file in the kernel
 tree begins with `#include`, and cpp has to run before either tool sees it;
@@ -331,21 +334,31 @@ directly.
 The C preprocessor is out of scope. Kernel device tree sources use `#include`
 and macros, and the kernel's own build runs `cpp` before `dtc`; this library
 expects the same, so the input it takes is what `cpp` produced rather than the
-file as it sits in the tree. `/incbin/` is likewise refused: it would make the
-parse depend on files outside the source, and the resulting bytes depend on
-data the source does not contain.
+file as it sits in the tree.
 
-`/include/` is **not** the preprocessor and is supported. It is part of the DTS
-grammar — dtc reads it itself, without cpp — so a source that uses it is this
-library's input rather than something that has to be expanded beforehand.
-Paths resolve relative to the including file, cycles are detected, and nesting
-is capped at 32 levels. The same goes for the rest of the syntax that a
-preprocessor is not involved in:
+That is the only exclusion. Everything else in the DTS grammar is implemented,
+including `/include/` and `/incbin/`, which are the two directives a
+preprocessor is *not* involved in: dtc reads both itself, so a source that uses
+them is this library's input rather than something that has to be expanded
+beforehand. Both resolve their paths relative to the file that wrote the
+directive, which is what dtc does — not relative to the top-level file and not
+relative to the working directory. For `/include/` cycles are detected and
+nesting is capped at 32 levels; for `/incbin/` the file's bytes go straight
+into the value, and the offset and length arguments select a slice drawn the
+same way dtc draws it, including a negative length in parentheses meaning "to
+end of file" and an offset past the end yielding nothing.
+
+`/incbin/` is the one construct whose output depends on data the source does
+not contain, so the parser takes a file reader from its caller instead of
+reading the file system itself. The CLI passes one; a browser page has no file
+system and gets a named error rather than an empty value. Everything else in
+the grammar is self-contained:
 
 | Feature | Behaviour |
 |---|---|
 | `( expr )` | C operators and precedence, evaluated at parse time |
 | `/include/ "file"` | spliced in, relative to the including file, cycles refused |
+| `/incbin/ "..."` | read as bytes, relative to the file the directive is in |
 | `/delete-node/ &label;` | top-level form: names a node from anywhere, resolved against the finished tree |
 | `/delete-node/ name;` | in-body form: removes the sibling already merged, not one declared later |
 | `/delete-property/ name;` | removes a property inside a patch body |

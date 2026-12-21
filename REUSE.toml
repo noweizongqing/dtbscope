@@ -75,6 +75,20 @@ SPDX-License-Identifier = "Apache-2.0"
 precedence = "closest"
 
 [[annotations]]
+path = "internal/fixtures/incbin.dtb"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+# Arbitrary bytes, not a document: this is the file `/incbin/` embeds in
+# `incbin.dts`, and it carries no comment syntax to hold a header.
+[[annotations]]
+path = "internal/fixtures/incbin-blob.bin"
+SPDX-FileCopyrightText = "2026 韦宗庆"
+SPDX-License-Identifier = "Apache-2.0"
+precedence = "closest"
+
+[[annotations]]
 path = "internal/fixtures/minimal.dtb"
 SPDX-FileCopyrightText = "2026 韦宗庆"
 SPDX-License-Identifier = "Apache-2.0"
