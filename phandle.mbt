@@ -191,7 +191,10 @@ pub fn export_symbols(file : SourceFile) -> SourceFile raise ResolveError {
 /// `resolve_references` every `&label` is a cell and every referenced node
 /// carries a `phandle`, so a second pass starting from that tree cannot recount
 /// the references and renumbers from the wrong baseline.
-fn resolve_with(file : SourceFile, symbols : Bool) -> SourceFile raise ResolveError {
+fn resolve_with(
+  file : SourceFile,
+  symbols : Bool,
+) -> SourceFile raise ResolveError {
   let table : LabelTable = { labels: Map([]), explicit: Map([]), }
   collect_labels(file.root, ROOT_PATH, table)
   let order : Array[String] = []
@@ -233,7 +236,6 @@ fn resolve_with(file : SourceFile, symbols : Bool) -> SourceFile raise ResolveEr
   { ..file, root: { ..root, children, }, }
 }
 
-
 ///|
 /// Appends every labelled node's path to `order` in tree order.
 ///
@@ -259,7 +261,6 @@ fn collect_labelled_paths(
   }
 }
 
-
 ///|
 /// Builds the `/__symbols__` node: one string property per label, naming the
 /// path of the node that carries it.
@@ -278,7 +279,7 @@ fn symbols_node(
     }
     properties.push({
       name: label,
-      value: Value::{ parts: [Text(path)] },
+      value: Value::{ parts: [Text(path)], },
       span: Span::{ line: 0, column: 0, },
       is_delete: false,
     })
@@ -293,7 +294,6 @@ fn symbols_node(
     omit_if_no_ref: false,
   }
 }
-
 
 ///|
 /// Records the path of every node some property refers to.
