@@ -328,15 +328,193 @@ test "cell too wide" {
 }
 
 ///|
-/// `/incbin/` reads an external file, which this version does not do.
-test "incbin is unsupported" {
+/// `/incbin/` without a reader says so, rather than pretending the file is
+/// empty or failing with a message about the source text.
+///
+/// A browser page has no file system, so this is the path a source pasted into
+/// one takes. The message has to name the problem as the caller's, not the
+/// source's.
+test "incbin without a reader is reported" {
   let out = try {
     let _ = parse_source("/dts-v1/; / { a = /incbin/(\"x\"); };")
     "accepted"
   } catch {
     e => e.to_string()
   }
-  inspect(out, content="1:19: unsupported: /incbin/")
+  inspect(
+    out,
+    content="1:19: /incbin/ cannot be resolved here: no file reader was supplied (the browser builds have none)",
+  )
+}
+
+///|
+/// Compiles a source that uses `/incbin/`, with the file supplied from a map.
+fn compile_incbin(source : String, files : Map[String, Bytes]) -> Bytes raise {
+  let read = (path : String) => {
+    match files.get(path) {
+      Some(data) => Ok(data)
+      None => Err("not found")
+    }
+  }
+  let expanded = expand_source(source, "", read_string_none)
+  encode_blob(resolve_references(parse_source_with_files(expanded, read)))
+}
+
+///|
+/// The include expander's reader, for a source with no `/include/` in it.
+fn read_string_none(_path : String) -> Result[String, String] {
+  Err("not found")
+}
+
+///|
+/// A helper that turns a string into the bytes a reader hands back.
+fn as_bytes(text : String) -> Bytes {
+  let out : Array[Byte] = []
+  for i in 0..<text.length() {
+    out.push(text.get_char(i).unwrap().to_int().to_byte())
+  }
+  Bytes::from_array(out)
+}
+
+///|
+/// `/incbin/` with no offset or length takes the whole file.
+test "incbin takes the whole file" {
+  let files : Map[String, Bytes] = Map([("data.bin", as_bytes("ABCDEFGHIJ"))])
+  let blob = compile_incbin(
+    "/dts-v1/; / { f = /incbin/(\"data.bin\"); };", files,
+  )
+  let tree = parse_tree(blob)
+  inspect(tree.root.properties[0].value.length(), content="10")
+}
+
+///|
+/// The file's bytes are used as they are, whatever they are.
+///
+/// This is why the reader hands back `Bytes` rather than a string: an embedded
+/// blob is usually not text, and these bytes are not valid UTF-8. Reading the
+/// file as a string would either fail or substitute replacement characters,
+/// and both produce a blob that is not dtc's.
+test "incbin keeps bytes that are not text" {
+  let files : Map[String, Bytes] = Map([
+    (
+      "raw.bin",
+      Bytes::from_array([0xFF, 0xFE, 0x00, 0x80, 0xC3, 0x28, 0xA0, 0xA1]),
+    ),
+  ])
+  let blob = compile_incbin(
+    "/dts-v1/; / { f = /incbin/(\"raw.bin\"); };", files,
+  )
+  let tree = parse_tree(blob)
+  let value = tree.root.properties[0].value
+  inspect(value.length(), content="8")
+  inspect(value.at(0).to_int(), content="255")
+  inspect(value.at(2).to_int(), content="0")
+  inspect(value.at(7).to_int(), content="161")
+}
+
+///|
+/// The offset and length select a slice, and a length past the end is cut
+/// short rather than refused — dtc reads to end of file.
+test "incbin takes a slice" {
+  let files : Map[String, Bytes] = Map([("data.bin", as_bytes("ABCDEFGHIJ"))])
+  for
+    (args, want) in [
+      ("\"data.bin\", 2, 4", "4"),
+      ("\"data.bin\", 0, 0", "0"),
+      ("\"data.bin\", 0, 100", "10"),
+      ("\"data.bin\", 10, 4", "0"),
+      ("\"data.bin\", 20, 4", "0"),
+    ] {
+    let blob = compile_incbin("/dts-v1/; / { f = /incbin/(\{args}); };", files)
+    let tree = parse_tree(blob)
+    inspect(tree.root.properties[0].value.length(), content=want)
+  }
+}
+
+///|
+/// A parenthesised negative length is a huge unsigned count, which selects
+/// everything from the offset — the bytes dtc produces for `(-1)`.
+test "incbin accepts a parenthesised negative count" {
+  let files : Map[String, Bytes] = Map([("data.bin", as_bytes("ABCDEFGHIJ"))])
+  let blob = compile_incbin(
+    "/dts-v1/; / { f = /incbin/(\"data.bin\", 2, (-1)); };", files,
+  )
+  let tree = parse_tree(blob)
+  inspect(tree.root.properties[0].value.length(), content="8")
+}
+
+///|
+/// A bare `-1` is not a constant, so it is a syntax error — the same
+/// distinction dtc's grammar draws.
+test "incbin rejects a bare negative offset" {
+  let files : Map[String, Bytes] = Map([("data.bin", as_bytes("ABCDEFGHIJ"))])
+  let out = try {
+    let _ = compile_incbin(
+      "/dts-v1/; / { f = /incbin/(\"data.bin\", -1, 3); };", files,
+    )
+    "accepted"
+  } catch {
+    e => e.to_string()
+  }
+  inspect(out.contains("expected an offset"), content="true")
+}
+
+///|
+/// One argument is neither the no-argument form nor the two-argument one.
+test "incbin rejects a single argument" {
+  let files : Map[String, Bytes] = Map([("data.bin", as_bytes("ABCDEFGHIJ"))])
+  let out = try {
+    let _ = compile_incbin(
+      "/dts-v1/; / { f = /incbin/(\"data.bin\", 3); };", files,
+    )
+    "accepted"
+  } catch {
+    e => e.to_string()
+  }
+  inspect(
+    out.contains("expected ',' before the /incbin/ length"),
+    content="true",
+  )
+}
+
+///|
+/// A file the reader cannot supply is reported with its name.
+test "incbin names a missing file" {
+  let out = try {
+    let _ = compile_incbin(
+      "/dts-v1/; / { f = /incbin/(\"absent.bin\"); };",
+      Map([]),
+    )
+    "accepted"
+  } catch {
+    e => e.to_string()
+  }
+  inspect(out.contains("absent.bin"), content="true")
+  inspect(out.contains("not found"), content="true")
+}
+
+///|
+/// A relative path resolves against the file the directive was written in, not
+/// the top-level one.
+///
+/// The `origins` table is what makes this possible: after `/include/` splices
+/// a file in, the line still knows which file it came from.
+test "incbin resolves relative to its own file" {
+  let files : Map[String, Bytes] = Map([("board/one.bin", as_bytes("XY"))])
+  let read = (path : String) => {
+    match files.get(path) {
+      Some(data) => Ok(data)
+      None => Err("not found")
+    }
+  }
+  let expanded : ExpandedSource = {
+    text: "/dts-v1/; / { f = /incbin/(\"one.bin\"); };",
+    origins: ["board/board.dts"],
+  }
+  let blob = encode_blob(
+    resolve_references(parse_source_with_files(expanded, read)),
+  )
+  inspect(parse_tree(blob).root.properties[0].value.length(), content="2")
 }
 
 ///|

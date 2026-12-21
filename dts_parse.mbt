@@ -78,6 +78,17 @@ pub(all) suberror ParseError {
   /// A construct this version does not implement, named so the user knows
   /// what to work around rather than getting a generic syntax error.
   Unsupported(what~ : String, span~ : Span)
+  /// `/incbin/` named a file that could not be read.
+  ///
+  /// Separate from `BadValue`, which is about the source text: here the source
+  /// is well-formed and something outside it is missing or unreadable, and a
+  /// caller reporting failures wants to name the path rather than the line.
+  IncbinFile(path~ : String, detail~ : String, span~ : Span)
+  /// `/incbin/` appeared in a parse that cannot read files.
+  ///
+  /// A browser page pasting a source has no file system, so this is a caller
+  /// that never supplied a reader rather than a source that is wrong.
+  IncbinUnavailable(span~ : Span)
 }
 
 ///|
@@ -90,6 +101,10 @@ pub impl Show for ParseError with fn output(self, logger) {
     BadValue(detail~, span~) => "\{span}: \{detail}"
     LimitExceeded(what~, limit~) => "\{what} exceeds the limit of \{limit}"
     Unsupported(what~, span~) => "\{span}: unsupported: \{what}"
+    IncbinFile(path~, detail~, span~) =>
+      "\{span}: /incbin/ cannot read '\{path}': \{detail}"
+    IncbinUnavailable(span~) =>
+      "\{span}: /incbin/ cannot be resolved here: no file reader was supplied (the browser builds have none)"
   }
   logger.write_string(text)
 }
@@ -207,6 +222,20 @@ pub(all) struct Parser {
   lexer : Lexer
   /// The token the parser is looking at.
   mut current : Token
+  /// The origin of each source line, for `/incbin/` path resolution.
+  ///
+  /// Empty when the caller did not supply one, in which case a relative
+  /// `incbin` path is resolved against the working directory — which is what
+  /// dtc does for a source read from stdin and the only sensible fallback for
+  /// a string that never came from a file.
+  origins : Array[String]
+  /// Reads an external file for `/incbin/`, or None if this parse cannot.
+  ///
+  /// `incbin` is the one construct whose output depends on bytes that are not
+  /// in the source, so the reader is supplied by the caller that knows what
+  /// "the file system" means: a path in the CLI, a map in a test, a refused
+  /// read in a browser where there is no file system to read from.
+  reader : ((String) -> Result[Bytes, String])?
 }
 
 ///|
@@ -219,10 +248,39 @@ fn Parser::advance(self : Parser) -> Unit raise ParseError {
 
 ///|
 /// Creates a parser positioned at the first token.
+///
+/// No `/incbin/` reader and no origins: a bare string has no file to resolve a
+/// relative path against. `Parser::with_files` is the constructor for text that
+/// came from somewhere.
 pub fn Parser::new(source : String) -> Parser raise ParseError {
+  Parser::build(source, [], None)
+}
+
+///|
+/// Creates a parser that can resolve `/incbin/`.
+///
+/// `origins` is one entry per line of `source`, naming the file that line came
+/// from, so that a relative path in an included file resolves against that
+/// file's directory rather than the top-level one. `reader` supplies the bytes
+/// and is called with an already-resolved path.
+pub fn Parser::with_files(
+  source : String,
+  origins : Array[String],
+  reader : (String) -> Result[Bytes, String],
+) -> Parser raise ParseError {
+  Parser::build(source, origins, Some(reader))
+}
+
+///|
+/// The shared constructor.
+fn Parser::build(
+  source : String,
+  origins : Array[String],
+  reader : ((String) -> Result[Bytes, String])?,
+) -> Parser raise ParseError {
   let lexer = Lexer::new(source)
   let first = lexer.next() catch { e => raise Lexical(inner=e) }
-  Parser::{ lexer, current: first, }
+  Parser::{ lexer, current: first, origins, reader, }
 }
 
 ///|
@@ -319,7 +377,27 @@ fn Parser::at_eof(self : Parser) -> Bool {
 /// acted on, because its only effect is on how unresolved references are
 /// reported.
 pub fn parse_source(source : String) -> SourceFile raise ParseError {
-  let parser = Parser::new(source)
+  parse_with(Parser::new(source))
+}
+
+///|
+/// Parses a source that may use `/incbin/`.
+///
+/// The expansion is separate from the parse, so the caller that ran
+/// `expand_source` hands both halves over here: the flattened text and the
+/// origin of each of its lines. A relative `incbin` path resolves against the
+/// directory of the line's own file, which is what dtc does and is why an
+/// included `.dtsi` can name a blob next to itself.
+pub fn parse_source_with_files(
+  expanded : ExpandedSource,
+  reader : (String) -> Result[Bytes, String],
+) -> SourceFile raise ParseError {
+  parse_with(Parser::with_files(expanded.text, expanded.origins, reader))
+}
+
+///|
+/// Parses from an already-built parser.
+fn parse_with(parser : Parser) -> SourceFile raise ParseError {
   let memreserves : Array[(UInt64, UInt64)] = []
   let mut is_plugin = false
   let mut saw_version = false
@@ -830,17 +908,16 @@ fn Parser::parse_value(self : Parser) -> Value raise ParseError {
 /// Parses one part of a value.
 ///
 /// `/bits/ 8 <...>` and `/incbin/` are the two directives that can appear at
-/// the start of a part. `bits` is handled because it changes how the cells are
-/// encoded; `incbin` is not, because reading an external file would make the
-/// parse depend on the file system and the format's byte output depends on
-/// data outside the source.
+/// the start of a part. `bits` changes how the cells are encoded; `incbin`
+/// reads an external file and splices its bytes in as a byte string. Both are
+/// resolved here rather than later because the bytes they produce are part of
+/// the value, not a reference to be rewritten.
 fn Parser::parse_value_part(self : Parser) -> ValuePart raise ParseError {
   if same_kind(self.current.kind, Slash) {
     let directive = self.directive_word()
     match directive {
       Some("bits") => return self.parse_bits()
-      Some("incbin") =>
-        raise Unsupported(what="/incbin/", span=self.current.span)
+      Some("incbin") => return self.parse_incbin()
       _ =>
         raise Unexpected(
           token=self.current.kind,
@@ -850,6 +927,161 @@ fn Parser::parse_value_part(self : Parser) -> ValuePart raise ParseError {
     }
   }
   self.parse_plain_part()
+}
+
+///|
+/// Parses `/incbin/("file")` or `/incbin/("file", offset, length)`.
+///
+/// The bytes become a `Bytes` part, which is what dtc stores: the binary form
+/// has no marker saying the content came from a file, so a blob compiled from
+/// an `incbin` and one compiled from the equivalent `[...]` are identical.
+///
+/// dtc's grammar takes open/close brackets after the directive and requires
+/// the arguments to be `integer_prim`, so a bare `-1` is a syntax error while
+/// `(-1)` is a large unsigned offset. That distinction is reproduced here by
+/// reusing the ordinary expression parser, which accepts a literal or a
+/// parenthesised group and nothing else.
+///
+/// An offset past the end of the file yields no bytes rather than an error;
+/// dtc seeks and then reads to end of file, so the read simply comes back
+/// short. A length past the end is truncated the same way.
+fn Parser::parse_incbin(self : Parser) -> ValuePart raise ParseError {
+  let directive_span = self.current.span
+  self.consume_directive("incbin")
+  self.expect_kind(LParen, "'(' after /incbin/")
+  self.advance()
+  let path_span = self.current.span
+  let path = match self.current.kind {
+    String(s) => {
+      self.advance()
+      s
+    }
+    other =>
+      raise Unexpected(
+        token=other,
+        expected="a quoted file name inside /incbin/()",
+        span=path_span,
+      )
+  }
+  // The offset and length are optional together: dtc's grammar has one
+  // production with no arguments and one with both. A single argument is a
+  // syntax error there, so it is refused here rather than guessed at.
+  let range = if same_kind(self.current.kind, Comma) {
+    self.advance()
+    let offset = self.parse_incbin_arg("an offset after the /incbin/ file name")
+    self.expect_kind(Comma, "',' before the /incbin/ length")
+    self.advance()
+    let length = self.parse_incbin_arg("a length after the /incbin/ offset")
+    Some((offset, length))
+  } else {
+    None
+  }
+  self.expect_kind(RParen, "')' closing /incbin/")
+  self.advance()
+  let all = self.read_incbin(path, directive_span)
+  let slice = match range {
+    None => all
+    Some((offset, length)) => slice_bytes(all, offset, length)
+  }
+  Bytes(slice)
+}
+
+///|
+/// Parses one argument of `/incbin/` as an unsigned 64-bit value.
+///
+/// dtc evaluates the argument as a cell expression and reads the result
+/// through an `uint64_t`, so `(-1)` becomes 2^64-1 rather than a negative
+/// offset. `mask_to_width` reproduces that by taking the low 64 bits of the
+/// signed result.
+fn Parser::parse_incbin_arg(
+  self : Parser,
+  what : String,
+) -> UInt64 raise ParseError {
+  match self.current.kind {
+    Number(n) => {
+      self.advance()
+      n
+    }
+    LParen => mask_to_width(self.parse_expression(), 64UL)
+    other =>
+      raise Unexpected(token=other, expected=what, span=self.current.span)
+  }
+}
+
+///|
+/// Reads the file a `/incbin/` names, resolving a relative path the way dtc
+/// does: against the directory of the source file the directive was written in.
+fn Parser::read_incbin(
+  self : Parser,
+  path : String,
+  span : Span,
+) -> Array[Byte] raise ParseError {
+  let reader = match self.reader {
+    Some(reader) => reader
+    None => raise IncbinUnavailable(span~)
+  }
+  let resolved = self.resolve_incbin_path(path, span)
+  let data = match reader(resolved) {
+    Ok(data) => data
+    Err(detail) => raise IncbinFile(path~, detail~, span~)
+  }
+  let out : Array[Byte] = []
+  for i in 0..<data.length() {
+    out.push(data.at(i))
+  }
+  out
+}
+
+///|
+/// Resolves a relative `/incbin/` path against the file that wrote the line.
+///
+/// The line the directive sits on is looked up in the origins table, which is
+/// one entry per line and comes from `/include/` expansion. When there is no
+/// table — a source handed to the parser as a bare string — the path is left
+/// alone, which leaves the reader to interpret it against the working
+/// directory, exactly as dtc does for input read from stdin.
+fn Parser::resolve_incbin_path(
+  self : Parser,
+  path : String,
+  span : Span,
+) -> String {
+  if path.has_prefix("/") || self.origins.length() == 0 {
+    return path
+  }
+  let index = span.line.to_int() - 1
+  if index < 0 || index >= self.origins.length() {
+    return path
+  }
+  let origin = self.origins[index]
+  match last_char_index(origin, '/') {
+    None => path
+    Some(i) => origin[:i].to_owned() + "/" + path
+  }
+}
+
+///|
+/// Applies an `/incbin/` offset and length to a file's bytes.
+///
+/// The arithmetic is 64-bit because the offset comes from an expression that
+/// may be negative-on-purpose: `(-1)` is a huge number that lands past the
+/// end, which is the empty result dtc produces. Clamping rather than raising
+/// keeps that agreement without a special case.
+fn slice_bytes(
+  data : Array[Byte],
+  offset : UInt64,
+  length : UInt64,
+) -> Array[Byte] {
+  let total = data.length().to_uint64()
+  let start = if offset > total { total } else { offset }
+  let available = total - start
+  let count = if length > available { available } else { length }
+  let out : Array[Byte] = []
+  let mut i = 0UL
+  while i < count {
+    out.push(data[(start + i).to_int()])
+    i = i + 1UL
+  }
+  out
 }
 
 ///|

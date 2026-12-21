@@ -24,6 +24,8 @@ pub fn eval_expr(Expr) -> Int64 raise ExprError
 
 pub fn expand_includes(String, String, (String) -> Result[String, String]) -> String raise IncludeError
 
+pub fn expand_source(String, String, (String) -> Result[String, String]) -> ExpandedSource raise IncludeError
+
 pub fn export_symbols(SourceFile) -> SourceFile raise ResolveError
 
 pub fn mask_to_width(Int64, UInt64) -> UInt64
@@ -35,6 +37,8 @@ pub fn parse_memreserves(Bytes, Header) -> Array[(UInt64, UInt64)] raise DtbErro
 pub fn parse_overlay(Tree) -> Overlay raise OverlayError
 
 pub fn parse_source(String) -> SourceFile raise ParseError
+
+pub fn parse_source_with_files(ExpandedSource, (String) -> Result[Bytes, String]) -> SourceFile raise ParseError
 
 pub fn parse_struct(Bounds, Bounds) -> Tree raise DtbError
 
@@ -106,6 +110,8 @@ pub(all) suberror ParseError {
   BadValue(detail~ : String, span~ : Span)
   LimitExceeded(what~ : String, limit~ : Int32)
   Unsupported(what~ : String, span~ : Span)
+  IncbinFile(path~ : String, detail~ : String, span~ : Span)
+  IncbinUnavailable(span~ : Span)
 }
 pub fn ParseError::output(Self, &Logger) -> Unit
 pub fn ParseError::to_string(Self) -> String
@@ -177,6 +183,11 @@ pub(all) enum Endian {
   Big
 }
 
+pub(all) struct ExpandedSource {
+  text : String
+  origins : Array[String]
+}
+
 pub(all) enum Expr {
   Lit(Int64)
   Bin(BinOp, Expr, Expr)
@@ -232,6 +243,7 @@ pub(all) struct Lexer {
   mut line : Int32
   mut column : Int32
   mut in_bytes : Bool
+  mut at_name : Bool
 }
 pub fn Lexer::at_end(Self) -> Bool
 pub fn Lexer::clone(Self) -> Self
@@ -254,8 +266,11 @@ pub(all) struct Overlay {
 pub(all) struct Parser {
   lexer : Lexer
   mut current : Token
+  origins : Array[String]
+  reader : ((String) -> Result[Bytes, String])?
 }
 pub fn Parser::new(String) -> Self raise ParseError
+pub fn Parser::with_files(String, Array[String], (String) -> Result[Bytes, String]) -> Self raise ParseError
 
 pub(all) struct Property {
   name : String
