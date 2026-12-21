@@ -226,6 +226,16 @@ pub(all) struct Lexer {
   /// digit count that makes it two hex digits. Tracking one bit here keeps the
   /// parser from having to reconstruct it.
   mut in_bytes : Bool
+  /// Whether the scanner is where a property or node name is expected.
+  ///
+  /// dtc's lexer enters a separate state after `{` and `;`, where a run of
+  /// name characters is a name rather than a literal. That is how a node
+  /// named `4g-lte-pwren` lexes as one name while `<4 0x10>` stays three
+  /// numbers: position, not lookahead, decides. Reproducing the state here is
+  /// what lets `,` stay a name character — a label such as `foo,bar:` and a
+  /// name such as `vendor,device` need it — without making `/incbin/("x",2,4)`
+  /// lex `2,4` as a single identifier.
+  mut at_name : Bool
 }
 
 ///|
@@ -242,13 +252,21 @@ pub fn Lexer::clone(self : Lexer) -> Lexer {
     line: self.line,
     column: self.column,
     in_bytes: self.in_bytes,
+    at_name: self.at_name,
   }
 }
 
 ///|
 /// Creates a scanner at the first character of `source`.
 pub fn Lexer::new(source : String) -> Lexer {
-  Lexer::{ source, pos: 0, line: 1, column: 1, in_bytes: false, }
+  Lexer::{
+    source,
+    pos: 0,
+    line: 1,
+    column: 1,
+    in_bytes: false,
+    at_name: false,
+  }
 }
 
 ///|

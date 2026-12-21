@@ -161,6 +161,13 @@ pub fn Lexer::next(self : Lexer) -> Token raise LexerError {
       } else if same_punct(kind, RBracket) {
         self.in_bytes = false
       }
+      // `{` and `;` put dtc's lexer into its name state: what comes next is a
+      // property name, a node name or a directive. Nothing else leaves that
+      // state, which is why `lbl: 9lives { }` keeps reading a name past the
+      // label's colon.
+      if same_punct(kind, LBrace) || same_punct(kind, Semicolon) {
+        self.at_name = true
+      }
       { kind, span, }
     }
     None =>
@@ -179,16 +186,66 @@ pub fn Lexer::next(self : Lexer) -> Token raise LexerError {
       } else if self.in_bytes && starts_ident(c) && self.is_hex_run() {
         let kind = self.scan_hex_byte(span)
         { kind, span, }
-      } else if c >= '0' && c <= '9' && !self.number_starts_name() {
+      } else if c >= '0' && c <= '9' && !self.at_name {
         let kind = self.scan_number(span)
         { kind, span, }
       } else if starts_ident(c) || (c >= '0' && c <= '9') {
         let kind = self.scan_ident()
+        self.leave_name_state()
         { kind, span, }
       } else {
         raise UnexpectedChar(char=c, span~)
       }
   }
+}
+
+///|
+/// Decides whether the identifier just scanned ends the name state.
+///
+/// dtc leaves the state when a name token is produced, and only then. Two
+/// spellings produce a token there without ending it: a label, where the rule
+/// that matches `name:` does not change state, and the three directives that
+/// begin a node or property name themselves. Both are recognised from what
+/// followed the word.
+fn Lexer::leave_name_state(self : Lexer) -> Unit {
+  if !self.at_name {
+    return
+  }
+  let next = self.peek(0)
+  // `name:` is a label; a name still follows it.
+  if next == ':' {
+    return
+  }
+  // `/delete-node/ x`, `/delete-property/ x` and `/omit-if-no-ref/ x` each
+  // name something with the tokens after the closing slash.
+  if next == '/' {
+    let word = self.word_behind()
+    if word == "delete-node" ||
+      word == "delete-property" ||
+      word == "omit-if-no-ref" {
+      return
+    }
+  }
+  self.at_name = false
+}
+
+///|
+/// The identifier that ended just before the cursor.
+///
+/// Used only to tell a directive apart from an ordinary name once `/` has been
+/// seen after it. An identifier is the only token this is called on, so the
+/// scan backwards stops at the first character that cannot continue one.
+fn Lexer::word_behind(self : Lexer) -> String {
+  let mut start = self.pos
+  while start > 0 {
+    let c = self.source.get_char(start - 1).unwrap()
+    if continues_ident(c) {
+      start = start - 1
+    } else {
+      break
+    }
+  }
+  self.source[start:self.pos].to_owned()
 }
 
 ///|
@@ -235,6 +292,8 @@ fn same_punct(a : TokenKind, b : TokenKind) -> Bool {
   match (a, b) {
     (LBracket, LBracket) => true
     (RBracket, RBracket) => true
+    (LBrace, LBrace) => true
+    (Semicolon, Semicolon) => true
     _ => false
   }
 }
@@ -330,46 +389,6 @@ fn Lexer::scan_number(self : Lexer, span : Span) -> TokenKind raise LexerError {
     self.bump()
   }
   Number(value)
-}
-
-///|
-/// Whether the digits under the cursor are really the start of a node name.
-///
-/// A node may be named `4g-lte-pwren`, which the kernel's pin tables use. The
-/// scanner cannot know it is reading a name rather than a cell, so the test is
-/// on what follows the digits: a name continues into letters, `-`, `_` or a
-/// comma, while a number is only digits until a suffix or a delimiter.
-///
-/// `0x` is excluded, because `4d` in a cell list is a decimal 4 followed by a
-/// name and `0x4d` is a hex literal — only the second is a number.
-fn Lexer::number_starts_name(self : Lexer) -> Bool {
-  let mut i = 0
-  while ({
-          let c = self.peek(i)
-          let more = c >= '0' && c <= '9'
-          if more {
-            i = i + 1
-          }
-          more
-        }) {
-
-  }
-  // `0x` and `0b` are number prefixes, not names.
-  if i == 1 &&
-    self.peek(0) == '0' &&
-    (self.peek(1) == 'x' || self.peek(1) == 'X') {
-    return false
-  }
-  let next = self.peek(i)
-  // A size suffix ends a number: `<0x10U>` and `<10L>`.
-  if is_size_suffix(next) && !(next >= 'a' && next <= 'z') {
-    return false
-  }
-  (next >= 'a' && next <= 'z') ||
-  (next >= 'A' && next <= 'Z') ||
-  next == '-' ||
-  next == '_' ||
-  next == ','
 }
 
 ///|
