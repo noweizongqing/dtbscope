@@ -58,30 +58,64 @@ pub extend IncludeError with Show::{to_string, output}
 const MAX_INCLUDE_DEPTH : Int32 = 32
 
 ///|
+/// A source with its includes spliced in, plus where each line came from.
+///
+/// The origins table exists for `/incbin/`. That directive names a file whose
+/// bytes go into the blob, and dtc resolves the name against the directory of
+/// the source file that wrote it — not against the top-level file, and not
+/// against the working directory. A textual include flattens several files
+/// into one, so the parser can only reproduce that rule if the expansion says
+/// which file each line of its output belongs to.
+pub(all) struct ExpandedSource {
+  /// The text with every `/include/` replaced by the included file's contents.
+  text : String
+  /// The file each line of `text` came from, in order, 1-based by position.
+  origins : Array[String]
+}
+
+///|
 /// Reads a source and replaces every `/include/ "file"` with that file's text.
 ///
 /// `read` is the caller's file reader, so the same expansion works against a
 /// filesystem in the CLI and against a map in a test or a browser. Paths are
 /// resolved relative to the including file, which is what dtc does and what
 /// makes an include work regardless of the process's working directory.
-pub fn expand_includes(
+pub fn expand_source(
   text : String,
   origin : String,
   read : (String) -> Result[String, String],
-) -> String raise IncludeError {
+) -> ExpandedSource raise IncludeError {
   let chain : Array[String] = []
   expand(text, origin, read, chain, 0)
 }
 
 ///|
+/// The same expansion, with the per-line origins dropped.
+///
+/// The text alone is enough for a source with no `/incbin/` in it, and that is
+/// the common case; a caller that expects one wants `expand_source`, which
+/// keeps the map the directive needs to resolve its path.
+pub fn expand_includes(
+  text : String,
+  origin : String,
+  read : (String) -> Result[String, String],
+) -> String raise IncludeError {
+  expand_source(text, origin, read).text
+}
+
+///|
 /// One level of expansion.
+///
+/// The result carries one origin per line of output, so a spliced file's lines
+/// keep pointing at it. That is what makes an object of the recursion compose:
+/// the caller appends the child's lines and their origins together.
 fn expand(
   text : String,
   origin : String,
   read : (String) -> Result[String, String],
   chain : Array[String],
   depth : Int32,
-) -> String raise IncludeError {
+) -> ExpandedSource raise IncludeError {
   if depth > MAX_INCLUDE_DEPTH {
     raise TooDeep(limit=MAX_INCLUDE_DEPTH)
   }
@@ -92,6 +126,7 @@ fn expand(
   }
   chain.push(origin)
   let out = StringBuilder()
+  let origins : Array[String] = []
   let lines = split_on_newlines(text)
   let mut line_number = 1
   for line in lines {
@@ -102,7 +137,10 @@ fn expand(
       raise Misplaced(line=line_number)
     }
     match include_target(line) {
-      None => out.write_string(line + "\n")
+      None => {
+        out.write_string(line + "\n")
+        origins.push(origin)
+      }
       // The included text takes the directive's place. A newline is written
       // after it so that a file not ending in one does not glue its last
       // line to whatever followed the include.
@@ -112,9 +150,20 @@ fn expand(
           Ok(body) => body
           Err(detail) => raise Unreadable(path~, detail~)
         }
-        let expanded = expand(body, path, read, chain, depth + 1)
-        out.write_string(expanded)
-        if !expanded.has_suffix("\n") {
+        let inner = expand(body, path, read, chain, depth + 1)
+        out.write_string(inner.text)
+        for entry_origin in inner.origins {
+          origins.push(entry_origin)
+        }
+        if inner.text == "" {
+          // An empty include still occupies a line, so it is written as a
+          // blank one. The origins table has to agree with the text, so the
+          // line is attributed to the file that wrote the directive.
+          out.write_string("\n")
+          origins.push(origin)
+        } else if !inner.text.has_suffix("\n") {
+          // This newline closes the included file's last line, which is
+          // already accounted for in `inner.origins`.
           out.write_string("\n")
         }
       }
@@ -123,7 +172,7 @@ fn expand(
   }
   ignore(line_number)
   ignore(chain.pop())
-  out.to_string()
+  { text: out.to_string(), origins, }
 }
 
 ///|
