@@ -7,6 +7,11 @@ import {
 // values are GC-managed references, so calling into it from a page needs a
 // glue layer this project does not ship, while the JS backend produces a
 // module a page can import directly.
+//
+// The kind is declared because a package that configures `link` has to say
+// what it builds: the manifest omitting it was accepted by older toolchains
+// and rejected by the one CI installs.
+pkgtype(kind: "library")
 
 options(
   link: {
