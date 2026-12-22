@@ -121,3 +121,44 @@ test "cli: a path under a directory named dtbscope is an argument" {
   inspect(is_program_name("main.js"), content="true")
   inspect(is_program_name("node"), content="true")
 }
+
+///|
+/// An input file named like the program is still an argument.
+///
+/// The entries dropped from the front are decided by position, not by counting
+/// how many look like a program. Counting ate every leading match, so a build
+/// that produced `main.exe` as its output and then compiled that file reported
+/// "no input file" — the same shape of bug the test above covers, one level in.
+test "cli: an input named like the program is kept" {
+  let once = drop_program_entries(["/x/main.exe", "main.exe", "-o", "out.dtb"])
+  inspect(once.length(), content="3")
+  inspect(once[0], content="main.exe")
+  let node_input = drop_program_entries(["/x/main.exe", "node", "-o", "out.dtb"])
+  inspect(node_input.length(), content="3")
+  inspect(node_input[0], content="node")
+}
+
+///|
+/// Under node, both the interpreter and the script are dropped.
+///
+/// The JavaScript backend hands over node's own path and then the compiled
+/// script, so the arguments start two entries in. That is the one case where a
+/// second entry goes, and it is decided by the first being the interpreter.
+test "cli: under node the script is dropped too" {
+  let args = drop_program_entries([
+    "/usr/local/bin/node", "/x/main.js", "board.dts", "-o", "out.dtb",
+  ])
+  inspect(args.length(), content="3")
+  inspect(args[0], content="board.dts")
+}
+
+///|
+/// With no program entry at all, nothing is dropped.
+///
+/// `moon run` passes the arguments straight through on some backends, and a
+/// first element that is a real path must survive.
+test "cli: a leading argument survives" {
+  let args = drop_program_entries(["board.dts", "-o", "out.dtb"])
+  inspect(args.length(), content="3")
+  inspect(args[0], content="board.dts")
+}

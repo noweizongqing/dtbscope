@@ -136,23 +136,7 @@ fn parse_args(args : Array[String]) -> Mode raise {
 /// Runs the requested mode and reports the error, if any, on stderr.
 fn main {
   let args = @env.args()
-  // The first element is the program name on native and on wasm-gc, but the
-  // JavaScript backend hands over only the arguments `moon run` passed. A
-  // fixed offset would drop the input file there and read the program path
-  // into the argument list here, so the drop happens only when the first
-  // element actually looks like the program name.
-  // The JavaScript backend runs under `node`, so the leading entries are the
-  // interpreter and the script before any argument appears. Native and wasm-gc
-  // have one such entry. Skipping every leading entry that is a program path
-  // covers both without a per-backend branch.
-  let mut skip = 0
-  while skip < args.length() && is_program_name(args[skip]) {
-    skip = skip + 1
-  }
-  let rest : Array[String] = []
-  for i in skip..<args.length() {
-    rest.push(args[i])
-  }
+  let rest = drop_program_entries(args)
   let mode = parse_args(rest) catch {
     e => {
       report("\{e}")
@@ -375,19 +359,64 @@ fn error_text(e : Error) -> String {
 /// path as a program name and reported "no input file". A file name is the only
 /// part that can identify the program, so it is the only part consulted.
 fn is_program_name(arg : String) -> Bool {
+  let last = last_path_segment(arg)
+  let known = last == "dtbscope"
+  let exe = last == "main.exe"
+  let script = last == "main.js"
+  let wasm = last == "main.wasm"
+  let is_node = last == "node"
+  known || exe || script || wasm || is_node
+}
+
+///|
+/// Whether the entry is the node interpreter, which sits in front of the
+/// script on the JavaScript backend and nowhere else.
+fn is_interpreter(arg : String) -> Bool {
+  last_path_segment(arg) == "node"
+}
+
+///|
+/// Drops the leading entries that are the program rather than an argument.
+///
+/// What the backends hand over, measured rather than assumed:
+///
+///   native    [0] /path/to/main.exe      then the arguments
+///   wasm-gc   [0] /path/to/main.wasm     then the arguments
+///   js        [0] /usr/local/bin/node
+///             [1] /path/to/main.js       then the arguments
+///
+/// So exactly one entry goes, plus a second only when the first is the node
+/// interpreter. Deciding by "how many leading entries look like a program" is
+/// what broke an input file named `main.exe` or `node`: every matching entry
+/// was eaten and the CLI reported "no input file" for a real file. The rule is
+/// positional for that reason.
+fn drop_program_entries(args : Array[String]) -> Array[String] {
+  let mut skip = 0
+  if args.length() > 0 && is_program_name(args[0]) {
+    skip = 1
+    if is_interpreter(args[0]) &&
+      skip < args.length() &&
+      is_program_name(args[skip]) {
+      skip = skip + 1
+    }
+  }
+  let rest : Array[String] = []
+  for i in skip..<args.length() {
+    rest.push(args[i])
+  }
+  rest
+}
+
+///|
+/// The part of a path after the final slash.
+fn last_path_segment(arg : String) -> String {
   let mut start = 0
   for i in 0..<arg.length() {
     if arg.get_char(i).unwrap() == '/' {
       start = i + 1
     }
   }
-  let last = arg[start:].to_owned()
-  let known = last == "dtbscope"
-  let exe = last == "main.exe"
-  let script = last == "main.js"
-  let wasm = last == "main.wasm"
-  let is_node = arg == "node" || last == "node"
-  known || exe || script || wasm || is_node
+  arg[start:].to_owned()
 }
 
 ///|
