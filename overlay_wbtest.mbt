@@ -293,3 +293,64 @@ test "overlay: a label target still produces a fixup" {
   inspect(saw_target, content="true")
   inspect(saw_fixups, content="true")
 }
+
+///|
+/// Applying an overlay fills in the placeholder words a fixup names.
+///
+/// This never worked: the map from fragment to merged path was keyed on the
+/// fixup's label, which names the node that was *referenced* inside the patch.
+/// That is a different node from the one the fragment *patched*, so every
+/// remapped path missed its target and the references stayed at 0xffffffff.
+/// The merge reported success either way, which is what made it silent.
+test "overlay: apply patches the placeholders" {
+  let base_src =
+    #|/dts-v1/;
+    #|/ {
+    #|  #address-cells = <1>;
+    #|  #size-cells = <1>;
+    #|  soc { uart0: uart@0 { reg = <0 1>; }; };
+    #|};
+  let over_src =
+    #|/dts-v1/;
+    #|/plugin/;
+    #|&{/soc} { a { x = <&uart0>; }; };
+  let base = encode_blob(export_symbols(parse_source(base_src)))
+  let over = encode_blob(build_overlay(parse_source(over_src)))
+  let merged = apply_overlay(parse_tree(base), parse_overlay(parse_tree(over)))
+  let a = node_at(merged, "/soc/a")
+  for p in a.properties {
+    if p.name == "x" {
+      let v = (p.value.at(0).to_int().reinterpret_as_uint() << 24) |
+        (p.value.at(1).to_int().reinterpret_as_uint() << 16) |
+        (p.value.at(2).to_int().reinterpret_as_uint() << 8) |
+        p.value.at(3).to_int().reinterpret_as_uint()
+      // The base tree's uart is its first phandle, so 1.
+      inspect(v, content="1")
+    }
+  }
+}
+
+///|
+/// Two references to one label produce two NUL-separated strings in
+/// `__fixups__`, not one string with a separator.
+///
+/// The value is a list of strings; joining them with `:` lost every location
+/// after the first, and this project's own reader splits on NUL, so it could
+/// not read back what it wrote.
+test "overlay: a repeated label keeps both locations" {
+  let src =
+    #|/dts-v1/;
+    #|/plugin/;
+    #|&{/soc} { a { x = <&uart0>; y = <&uart0 1>; }; };
+  let built = build_overlay(parse_source(src))
+  for child in built.root.children {
+    if child.name == "__fixups__" {
+      for prop in child.properties {
+        if prop.name == "uart0" {
+          // Two parts, each carrying its own NUL.
+          inspect(prop.value.parts.length(), content="2")
+        }
+      }
+    }
+  }
+}

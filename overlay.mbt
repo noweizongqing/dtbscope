@@ -290,13 +290,18 @@ fn build_fixup_node(fixups : Array[(String, String)]) -> SourceNode {
   for label in order {
     match grouped.get(label) {
       Some(list) => {
-        let joined = join_strings(list, ":")
-        // dtc separates multiple locations for one label with a colon in the
-        // path and nothing between entries, which keeps the value a single
-        // NUL-terminated string.
+        // Each location is its own NUL-terminated string in the value, so one
+        // label referenced twice produces two strings, not one with a
+        // separator. Joining them with `:` lost every location after the
+        // first: this project's own reader splits on NUL, so it could not read
+        // back what it wrote, and `apply_overlay` patched only one of them.
+        let parts : Array[ValuePart] = []
+        for location in list {
+          parts.push(Text(location))
+        }
         properties.push({
           name: label,
-          value: Value::{ parts: [Text(joined)], },
+          value: Value::{ parts, },
           span: Span::{ line: 0, column: 0, },
           is_delete: false,
         })
@@ -313,21 +318,6 @@ fn build_fixup_node(fixups : Array[(String, String)]) -> SourceNode {
     is_delete: false,
     omit_if_no_ref: false,
   }
-}
-
-///|
-/// Joins strings with a separator.
-fn join_strings(values : Array[String], sep : String) -> String {
-  let buf = StringBuilder()
-  let mut first = true
-  for v in values {
-    if !first {
-      buf.write_string(sep)
-    }
-    first = false
-    buf.write_string(v)
-  }
-  buf.to_string()
 }
 
 ///|
@@ -495,8 +485,10 @@ pub fn apply_overlay(base : Tree, overlay : Overlay) -> Tree raise OverlayError 
   }
   let phandles = phandles_of(base.root)
   let mut root = base.root
+  let merged_targets : Map[String, String] = Map([])
   for fragment in overlay.fragments {
     let target_path = fragment_target_path(fragment, targets)
+    merged_targets.set("/" + fragment.name, target_path)
     let body = match find_child(fragment, "__overlay__") {
       Some(node) => node
       None => raise BadFragment(name=fragment.name)
@@ -505,7 +497,7 @@ pub fn apply_overlay(base : Tree, overlay : Overlay) -> Tree raise OverlayError 
   }
   // Placeholder words in the applied body are now resolvable: the base tree
   // gave those nodes their numbers.
-  root = patch_placeholders(root, overlay, symbols, phandles)
+  root = patch_placeholders(root, overlay, symbols, phandles, merged_targets)
   { root, warnings: base.warnings, memreserves: base.memreserves, }
 }
 
@@ -710,24 +702,15 @@ fn patch_placeholders(
   overlay : Overlay,
   symbols : Map[String, String],
   phandles : Map[String, UInt32],
+  targets : Map[String, String],
 ) -> Node {
   let mut current = root
   // The paths in the fixups address the overlay, not the merged tree: a
   // location is `/fragment@0/__overlay__:interrupt-parent:0`, while the node
   // it belongs to after merging is wherever the fragment's target pointed.
-  let targets : Map[String, String] = Map([])
-  for (label, locations) in overlay.fixups {
-    for location in locations {
-      match targets.get(location.path) {
-        Some(_) => ()
-        None =>
-          match symbols.get(label) {
-            Some(path) => targets.set(location.path, path)
-            None => ()
-          }
-      }
-    }
-  }
+  // `targets` is the fragment -> merged-path map the merge loop built; a fixup
+  // names the node that was referenced inside the patch, which is a different
+  // node from the one the fragment patched.
   for (label, locations) in overlay.fixups {
     match symbols.get(label) {
       None => continue
