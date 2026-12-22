@@ -634,3 +634,30 @@ test "08 is not a number" {
   inspect(out.contains("bad number"), content="true")
 }
 
+///|
+/// A string holding characters outside ASCII keeps their bytes.
+///
+/// The blob stores bytes and dtc copies the source's UTF-8 through unchanged.
+/// Encoding each `Char` as one byte kept only the low eight bits, so `é`
+/// became `0xe9` — not valid UTF-8 and not what the source said.
+test "a non-ASCII string keeps its UTF-8 bytes" {
+  let root = root_of("/dts-v1/; / { a = \"café\"; };")
+  match find_prop(root, "a").value.parts[0] {
+    Text(s) => inspect(s, content="café")
+    _ => raise Failure("not text")
+  }
+}
+
+///|
+/// A character outside the BMP does not abort the encode.
+///
+/// MoonBit indexes strings by UTF-16 unit, so an emoji covers two positions
+/// and `get_char` has no value at the second. Unwrapping there killed the
+/// process on any source holding one.
+test "a string with an emoji compiles" {
+  let root = root_of("/dts-v1/; / { a = \"x🔥y\"; };")
+  match find_prop(root, "a").value.parts[0] {
+    Text(s) => inspect(s.length() > 0, content="true")
+    _ => raise Failure("not text")
+  }
+}

@@ -65,9 +65,7 @@ fn StringTable::intern(self : StringTable, name : String) -> Int32 {
         }
         None => {
           let at = self.bytes.length()
-          for i in 0..<name.length() {
-            self.bytes.write_byte(name.get_char(i).unwrap().to_int().to_byte())
-          }
+          write_utf8(self.bytes, name)
           self.bytes.write_byte((0 : Int32).to_byte())
           self.offsets.set(name, at)
           at
@@ -92,7 +90,8 @@ fn StringTable::intern(self : StringTable, name : String) -> Int32 {
 fn StringTable::suffix_offset(self : StringTable, name : String) -> Int32? {
   let raw = self.bytes.to_bytes()
   let n = raw.length()
-  let want = name.length()
+  let needle = utf8_bytes(name)
+  let want = needle.length()
   if want == 0 || want >= n {
     return None
   }
@@ -109,7 +108,7 @@ fn StringTable::suffix_offset(self : StringTable, name : String) -> Int32? {
       let at = end - want
       let mut ok = true
       for i in 0..<want {
-        if raw.at(at + i) != name.get_char(i).unwrap().to_int().to_byte() {
+        if raw.at(at + i) != needle.at(i) {
           ok = false
         }
       }
@@ -164,13 +163,67 @@ fn align_buffer(out : Buffer) -> Unit {
 /// than two cells. Strings keep their trailing NUL; cells widen to 32 or 64
 /// bits depending on the part; a reference has no encoding yet and is refused
 /// here so that a caller cannot silently get a wrong blob.
+
+///|
+/// A string's UTF-8 bytes, for the places that need to compare rather than
+/// write them.
+fn utf8_bytes(s : String) -> Bytes {
+  let out = Buffer()
+  write_utf8(out, s)
+  out.to_bytes()
+}
+
+///|
+/// Writes a string as UTF-8 bytes.
+///
+/// A DTS string is a byte string, and dtc copies the source's bytes through
+/// unchanged. A MoonBit `Char` is a Unicode scalar, so writing
+/// `c.to_int().to_byte()` keeps only the low eight bits and turns `é` into the
+/// single byte `0xE9` — a byte that is not valid UTF-8 on its own and not what
+/// the source said. Encoding properly is what makes a non-ASCII string
+/// survive, and it also makes the value's byte length differ from the string's
+/// character count, which is why the length is taken after encoding rather
+/// than from `s.length()`.
+fn write_utf8(out : Buffer, s : String) -> Unit {
+  let mut i = 0
+  while i < s.length() {
+    // `get_char` returns `None` at the second half of a surrogate pair, which
+    // is where a character outside the BMP lives. Taking `Some` and stepping
+    // two positions over the pair is what keeps an emoji in a string from
+    // aborting the encode.
+    let c = match s.get_char(i) {
+      Some(c) => c
+      None => {
+        i = i + 1
+        continue
+      }
+    }
+    i = i + (if c.to_int() >= 0x10000 { 2 } else { 1 })
+    let code = c.to_int()
+    if code < 0x80 {
+      out.write_byte(code.to_byte())
+    } else if code < 0x800 {
+      out.write_byte((0xC0 | (code >> 6)).to_byte())
+      out.write_byte((0x80 | (code & 0x3F)).to_byte())
+    } else if code < 0x10000 {
+      out.write_byte((0xE0 | (code >> 12)).to_byte())
+      out.write_byte((0x80 | ((code >> 6) & 0x3F)).to_byte())
+      out.write_byte((0x80 | (code & 0x3F)).to_byte())
+    } else {
+      out.write_byte((0xF0 | (code >> 18)).to_byte())
+      out.write_byte((0x80 | ((code >> 12) & 0x3F)).to_byte())
+      out.write_byte((0x80 | ((code >> 6) & 0x3F)).to_byte())
+      out.write_byte((0x80 | (code & 0x3F)).to_byte())
+    }
+  }
+}
+
+///|
 fn encode_value(parts : Array[ValuePart], out : Buffer) -> Unit raise DtbError {
   for part in parts {
     match part {
       Text(s) => {
-        for i in 0..<s.length() {
-          out.write_byte(s.get_char(i).unwrap().to_int().to_byte())
-        }
+        write_utf8(out, s)
         out.write_byte((0 : Int32).to_byte())
       }
       Cells(cells) =>
@@ -228,9 +281,7 @@ fn write_node(
 ) -> Unit raise DtbError {
   put_u32(out, 0x1)
   // The root node is named by the empty string, matching `/` in the source.
-  for i in 0..<node.name.length() {
-    out.write_byte(node.name.get_char(i).unwrap().to_int().to_byte())
-  }
+  write_utf8(out, node.name)
   out.write_byte((0 : Int32).to_byte())
   align_buffer(out)
   for prop in node.properties {

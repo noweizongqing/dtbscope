@@ -289,7 +289,12 @@ fn split_on_newlines(text : String) -> Array[String] {
   let out : Array[String] = []
   let mut start = 0
   for i in 0..<text.length() {
-    if text.get_char(i).unwrap() == '\n' {
+    // `get_char` has no value at the second half of a surrogate pair, which is
+    // where a character outside the BMP sits. Such a character is never a
+    // newline, so skipping it is what keeps a source holding one from aborting
+    // the expansion.
+    let ch = text.get_char(i)
+    if ch is Some(c) && c == '\n' {
       let line = text[start:i].to_owned()
       // A CRLF file leaves a `\r` that `include_target` trims, and writing it
       // back would change a file's line endings. It is dropped here instead.

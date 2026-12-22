@@ -285,7 +285,16 @@ fn Lexer::peek(self : Lexer, ahead : Int32) -> Char {
   if at >= self.source.length() {
     '\u{0}'
   } else {
-    self.source.get_char(at).unwrap()
+    // `get_char` returns `None` in the middle of a surrogate pair: this
+    // MoonBit indexes strings by UTF-16 unit, so a character outside the BMP
+    // covers two positions and the second one has no character of its own.
+    // Unwrapping aborted the process on any source holding an emoji, which is
+    // reachable from a string literal. NUL is the same value the end of input
+    // produces, and every caller already handles that.
+    match self.source.get_char(at) {
+      Some(c) => c
+      None => '\u{0}'
+    }
   }
 }
 
@@ -301,7 +310,16 @@ fn Lexer::bump(self : Lexer) -> Unit {
   } else {
     self.column = self.column + 1
   }
-  self.pos = self.pos + 1
+  // A character outside the BMP is stored as a surrogate pair, so it covers two
+  // positions in the string. Advancing by one left the cursor in the middle of
+  // the pair, where `get_char` has no character to return. The high surrogate
+  // is the one that starts the pair.
+  let unit = self.source.code_units()[self.pos.to_int()].to_int()
+  if unit >= 0xD800 && unit <= 0xDBFF {
+    self.pos = self.pos + 2
+  } else {
+    self.pos = self.pos + 1
+  }
 }
 
 ///|

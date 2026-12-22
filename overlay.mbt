@@ -260,7 +260,7 @@ fn fixup_location(path : String, property : String, offset : Int32) -> String {
 /// Length in bytes of a value part, used to track the offset a fixup points at.
 fn value_part_length(part : ValuePart) -> Int32 {
   match part {
-    Text(s) => s.length() + 1
+    Text(s) => utf8_bytes(s).length() + 1
     Cells(cells) => cells.length() * 4
     TypedCells(width, cells) => width.to_int() / 8 * cells.length()
     Bytes(bs) => bs.length()
@@ -929,9 +929,7 @@ pub fn encode_tree(tree : Tree) -> Bytes {
 /// Writes a decoded node back into the struct block, values already encoded.
 fn write_binary_node(node : Node, strings : StringTable, out : Buffer) -> Unit {
   put_u32(out, 0x1)
-  for i in 0..<node.name.length() {
-    out.write_byte(node.name.get_char(i).unwrap().to_int().to_byte())
-  }
+  write_utf8(out, node.name)
   out.write_byte((0 : Int32).to_byte())
   align_buffer(out)
   for prop in node.properties {
