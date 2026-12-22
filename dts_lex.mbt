@@ -373,12 +373,27 @@ fn Lexer::scan_number(self : Lexer, span : Span) -> TokenKind raise LexerError {
       raise BadNumber(text=buf.to_string(), span~)
     }
   } else {
+    // A leading `0` that is followed by another digit makes the literal octal,
+    // because dtc hands the token to `strtoul(..., 0, 0)` and that is what the
+    // C library does with base 0. So `010` is 8, not ten, and `08` is a
+    // rejection rather than eight. Reading these as decimal silently produced
+    // the wrong address for any source that spelled a value the C way, which
+    // is exactly how a preprocessed kernel source arrives.
+    let octal = self.peek(0) == '0' &&
+      self.peek(1) >= '0' &&
+      self.peek(1) <= '9'
+    let base = if octal { 8UL } else { 10UL }
     while !self.at_end() && self.peek(0) >= '0' && self.peek(0) <= '9' {
       let d = self.peek(0).to_int() - 0x30
-      if value > (0xFFFF_FFFF_FFFF_FFFFUL - d.to_uint64()) / 10UL {
+      if octal && d >= 8 {
+        // `08` has no meaning in any base, and dtc refuses the whole literal
+        // rather than reading the digits it likes.
         raise BadNumber(text=buf.to_string(), span~)
       }
-      value = value * 10UL + d.to_uint64()
+      if value > (0xFFFF_FFFF_FFFF_FFFFUL - d.to_uint64()) / base {
+        raise BadNumber(text=buf.to_string(), span~)
+      }
+      value = value * base + d.to_uint64()
       buf.write_char(self.peek(0))
       self.bump()
     }
@@ -416,7 +431,13 @@ fn is_size_suffix(c : Char) -> Bool {
 /// The one deliberate divergence is a raw newline, refused here with a message
 /// that points at the opening quote; see the comment on the check.
 fn Lexer::scan_string(self : Lexer, start : Span) -> TokenKind raise LexerError {
-  let buf = StringBuilder()
+  // The buffer holds bytes, not characters, because a DTS string is a byte
+  // string and the two kinds of input to it are already bytes: a literal
+  // character in the source arrives as UTF-8, and `\xNN` names a byte. Mixing
+  // the two through a `Char` broke exactly the case where they meet — a string
+  // written `"caf\xc3\xa9"` decoded to four bytes instead of two, because
+  // each escape byte was re-encoded as a code point.
+  let buf = Buffer()
   self.bump()
   while true {
     if self.at_end() {
@@ -425,7 +446,14 @@ fn Lexer::scan_string(self : Lexer, start : Span) -> TokenKind raise LexerError 
     let c = self.peek(0)
     if c == '"' {
       self.bump()
-      return String(buf.to_string())
+      // The bytes have to form valid UTF-8 to become a `String` again. A
+      // source that spells a lone `\xff` is a byte string dtc would accept;
+      // it cannot be represented here, and BadName is what the reader uses for
+      // the same situation in a blob.
+      let text = @utf8.decode(buf.to_bytes()) catch {
+        _ => raise BadEscape(char='x', span=start)
+      }
+      return String(text)
     }
     if c == '\n' {
       // A raw newline inside a string is almost always an unterminated string
@@ -434,16 +462,41 @@ fn Lexer::scan_string(self : Lexer, start : Span) -> TokenKind raise LexerError 
       raise UnterminatedString(start~)
     }
     if c == '\\' {
-      buf.write_char(self.scan_escape())
+      buf.write_byte(self.scan_escape())
     } else {
-      buf.write_char(c)
+      // A literal character is written as its UTF-8 bytes, which is what the
+      // source contains and what dtc copies through.
+      for b in utf8_of_char(c) {
+        buf.write_byte(b)
+      }
       self.bump()
     }
   }
-  // Every branch inside the loop returns or raises, so the only way to reach
-  // this point is a compiler bug; returning an empty string keeps the type
-  // checker happy without pretending the case is unreachable.
+  // Not reachable: every path through the loop returns or raises.
   String("")
+}
+
+///|
+/// The UTF-8 bytes of one character.
+fn utf8_of_char(c : Char) -> Array[Byte] {
+  let code = c.to_int()
+  let out : Array[Byte] = []
+  if code < 0x80 {
+    out.push(code.to_byte())
+  } else if code < 0x800 {
+    out.push((0xC0 | (code >> 6)).to_byte())
+    out.push((0x80 | (code & 0x3F)).to_byte())
+  } else if code < 0x10000 {
+    out.push((0xE0 | (code >> 12)).to_byte())
+    out.push((0x80 | ((code >> 6) & 0x3F)).to_byte())
+    out.push((0x80 | (code & 0x3F)).to_byte())
+  } else {
+    out.push((0xF0 | (code >> 18)).to_byte())
+    out.push((0x80 | ((code >> 12) & 0x3F)).to_byte())
+    out.push((0x80 | ((code >> 6) & 0x3F)).to_byte())
+    out.push((0x80 | (code & 0x3F)).to_byte())
+  }
+  out
 }
 
 ///|
@@ -452,7 +505,7 @@ fn Lexer::scan_string(self : Lexer, start : Span) -> TokenKind raise LexerError 
 /// The cursor starts on the backslash. The result is the byte the escape
 /// stands for, which may be a NUL: a string is bytes, not text, so `\0` is a
 /// legitimate character and the surrounding code keeps the length separately.
-fn Lexer::scan_escape(self : Lexer) -> Char raise LexerError {
+fn Lexer::scan_escape(self : Lexer) -> Byte raise LexerError {
   let escape_span = self.span()
   self.bump()
   if self.at_end() {
@@ -475,7 +528,7 @@ fn Lexer::scan_escape(self : Lexer) -> Char raise LexerError {
   match simple {
     Some(code) => {
       self.bump()
-      code.unsafe_to_char()
+      code.to_byte()
     }
     None =>
       if e == 'x' {
@@ -492,7 +545,7 @@ fn Lexer::scan_escape(self : Lexer) -> Char raise LexerError {
         if count == 0 {
           raise BadEscape(char='x', span=escape_span)
         }
-        (n & 0xFF).unsafe_to_char()
+        (n & 0xFF).to_byte()
       } else if e >= '0' && e <= '7' {
         // An octal escape reads one to three octal digits. No digit is consumed
         // before the loop, which is what lets the first one count towards the
@@ -507,11 +560,14 @@ fn Lexer::scan_escape(self : Lexer) -> Char raise LexerError {
           self.bump()
           count = count + 1
         }
-        (n & 0xFF).unsafe_to_char()
+        (n & 0xFF).to_byte()
       } else {
-        // No meaning: the character stands for itself, as in dtc.
+        // No meaning: the character stands for itself, as in dtc. A literal
+        // non-ASCII character here has already been read as UTF-8 by the
+        // caller's byte loop only for the unescaped form; escaped, it is one
+        // code point and its low byte is what a byte string holds.
         self.bump()
-        e
+        e.to_int().to_byte()
       }
   }
 }

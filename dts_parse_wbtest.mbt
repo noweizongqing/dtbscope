@@ -598,3 +598,39 @@ test "character literals share the escape table" {
     _ => raise Failure("not cells")
   }
 }
+
+///|
+/// A literal with a leading zero is octal, as it is in C.
+///
+/// dtc hands the token to `strtoul(..., 0, 0)`, which reads a leading `0` as
+/// octal. So `010` is 8, not ten, and `017777` is 0x1fff. Reading these as
+/// decimal silently produced the wrong value with no error — the worst kind of
+/// divergence for a register address that a source spelled the C way.
+test "a leading zero makes a literal octal" {
+  let root = root_of("/dts-v1/; / { a = <010 017777 0777 0>; };")
+  match find_prop(root, "a").value.parts[0] {
+    Cells(cells) => {
+      inspect(cells[0], content="8")
+      inspect(cells[1], content="8191")
+      inspect(cells[2], content="511")
+      inspect(cells[3], content="0")
+    }
+    _ => raise Failure("not cells")
+  }
+}
+
+///|
+/// A digit that is not octal ends the literal as an error, not a truncation.
+///
+/// `08` has no meaning in base 8, and dtc rejects the whole literal rather
+/// than reading the `0` and leaving the `8`.
+test "08 is not a number" {
+  let out = try {
+    let _ = parse_source("/dts-v1/; / { a = <08>; };")
+    "accepted"
+  } catch {
+    e => e.to_string()
+  }
+  inspect(out.contains("bad number"), content="true")
+}
+
