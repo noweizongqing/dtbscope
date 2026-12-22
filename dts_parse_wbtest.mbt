@@ -715,3 +715,63 @@ test "parse: omit-if-no-ref before a property is rejected" {
   }
   inspect(result, content="rejected")
 }
+
+///|
+/// `/bits/` arrays take expressions, and a negative value is masked to the
+/// element width.
+///
+/// The kernel writes `qcom,phy-rescode-offset-top = /bits/ 8 <(-13) ...>` in
+/// the Qualcomm display trees. `(-13)` evaluates to a signed 64-bit value and
+/// dtc keeps the low eight bits, 0xf3.
+test "parse: an expression in a /bits/ array" {
+  let blob = encode_blob(
+    parse_source("/dts-v1/;\n/ { p = /bits/ 8 <(-13) 200>; };\n"),
+  )
+  let tree = parse_tree(blob)
+  for c in tree.root.children {
+    if c.name != "__root__" {
+      continue
+    }
+  }
+  // Re-encode through the emitter and check the byte pair.
+  let text = emit_source(tree)
+  inspect(text.contains("p = [f3 c8];"), content="true")
+}
+
+///|
+/// `/bits/ 64` keeps all 64 bits of a negative expression.
+///
+/// `mask_to_width` went through `Int` on its way to the mask, and MoonBit's
+/// `Int` is 32 bits: `(-2)` at width 64 came out as `0x00000000fffffffe`
+/// where dtc writes `0xfffffffffffffffe`.
+test "parse: a negative 64-bit /bits/ value keeps its high half" {
+  let blob = encode_blob(
+    parse_source("/dts-v1/;\n/ { p = /bits/ 64 <(-2)>; };\n"),
+  )
+  let tree = parse_tree(blob)
+  let text = emit_source(tree)
+  inspect(text.contains("p = <0xffffffff 0xfffffffe>;"), content="true")
+}
+
+///|
+/// A `&{label/path}` self patch resolves relative to the node the label names.
+///
+/// The stm32 kernel board files patch a pin group they declared themselves:
+/// `&{ethernet0_rmii_pins_a/pins1} { ... }`. Taking the braced text as a path
+/// made the target look like a node named after the label, and the patch
+/// failed with "does not exist".
+test "parse: a label-relative self patch resolves" {
+  let blob = encode_blob(
+    parse_source(
+      (
+        #|/dts-v1/;
+        #|/ {
+        #|  soc { gpio: gpio { pins1 { state = "default"; }; }; };
+        #|};
+        #|&{gpio/pins1} { bias = <1>; };
+      ),
+    ),
+  )
+  let text = emit_source(parse_tree(blob))
+  inspect(text.contains("bias = <0x01>;"), content="true")
+}

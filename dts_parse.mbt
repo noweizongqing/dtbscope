@@ -1344,6 +1344,17 @@ fn Parser::parse_bits(self : Parser) -> ValuePart raise ParseError {
         cells.push(n)
         self.advance()
       }
+      // `( ... )` is evaluated to a signed 64-bit value and then masked to the
+      // element width, which is how dtc stores a negative: `(-13)` in a
+      // `/bits/ 8 <...>` lands as 0xf3. The kernel writes negative offsets this
+      // way in the Qualcomm display trees.
+      LParen => {
+        let span = self.current.span
+        let value = self.parse_expression()
+        let raw = mask_to_width(value, width)
+        ignore(span)
+        cells.push(raw)
+      }
       _ =>
         raise Unexpected(
           token=self.current.kind,
@@ -2012,7 +2023,12 @@ fn apply_self_patches(
               span=patch.span,
             )
         }
-      PathRef(p) => p
+      // A braced target may be `&{/a/b}`, which is already a path, or
+      // `&{label/a/b}`, which names a node under the node the label is bound
+      // to. The kernel writes the second form to patch a pin group a board
+      // file declared itself; taking it literally made the target look like a
+      // node named `label` and the patch failed.
+      PathRef(inner) => resolve_braced_path(labels, inner)
       _ =>
         raise BadValue(detail="patch target is not a reference", span={
           line: 1,
@@ -2047,7 +2063,7 @@ fn apply_patch_now(
             span=patch.span,
           )
       }
-    PathRef(p) => p
+    PathRef(inner) => resolve_braced_path(labels, inner)
     _ =>
       raise BadValue(detail="patch target is not a reference", span={
         line: 1,

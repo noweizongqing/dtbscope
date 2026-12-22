@@ -199,7 +199,11 @@ fn shift_right(value : Int64, amount : Int64) -> Int64 raise ExprError {
 /// step that makes `(-1)` a legal `0xFFFFFFFF` cell rather than an error, which
 /// is how dtc behaves and how kernel sources use it.
 pub fn mask_to_width(value : Int64, width : UInt64) -> UInt64 {
-  let raw = value.to_int().reinterpret_as_uint().to_uint64()
+  // The bit pattern comes straight from the 64-bit value. Going through `Int`
+  // first truncated to 32 bits — MoonBit's `Int` is 32 bits wide — so
+  // `/bits/ 64 <(-2)>` lost its high half and came out as
+  // `0x00000000fffffffe` where dtc writes `0xfffffffffffffffe`.
+  let raw = value.reinterpret_as_uint64()
   if width >= 64UL {
     raw
   } else if width == 0UL {
