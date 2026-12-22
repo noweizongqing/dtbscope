@@ -23,16 +23,20 @@ const DTB_HEADER_SIZE : Int64 = 40L
 ///|
 /// The oldest header version this module accepts.
 ///
-/// Version 17 is what dtc has emitted since 2011, and it is the first version
-/// whose header carries `size_dt_struct`: earlier ones leave the struct block's
-/// length to be inferred from the remaining space, which a reader cannot do
-/// reliably when the blob is embedded in a larger container. A version below 16
-/// is therefore refused by name rather than parsed on a guess.
+/// Version 16 is the earliest header dtc will read (`-V 16` emits one, and
+/// `dtc -I dtb` accepts it): 36 bytes with no `size_dt_struct`, so the struct
+/// block's end is the start of the strings block. Anything older is refused by
+/// name rather than parsed on a guess.
 ///
-/// Later versions are accepted, because the fields this reader uses are the ones
-/// version 17 defined and nothing since has moved them. dtc behaves the same
-/// way: it reads a version-99 header without complaint.
-const DTB_LAST_COMP_VERSION : UInt32 = 17
+/// Version 17 is what dtc has emitted since 2011 and adds `size_dt_struct` as a
+/// 40th byte. Later versions are accepted too, because the fields this reader
+/// uses are the ones version 17 defined and nothing since has moved them; dtc
+/// reads a version-99 header without complaint.
+const DTB_FIRST_SUPPORTED_VERSION : UInt32 = 16
+
+///|
+/// The version whose header carries `size_dt_struct`.
+const DTB_STRUCT_SIZE_VERSION : UInt32 = 17
 
 ///|
 /// The four blocks a blob is made of, with their offsets resolved against the
@@ -90,16 +94,27 @@ pub fn parse_header(bytes : Bytes) -> Header raise DtbError {
   let (last_comp_version, cur) = bounds.read_u32(cur)
   let (boot_cpuid_phys, cur) = bounds.read_u32(cur)
   let (size_dt_strings, _) = bounds.read_u32(cur)
-  // Version 17 grew a second size word. Older blobs stop at 36 bytes of
-  // content and leave the struct size implied by the remaining space, which
-  // the caller cannot reconstruct reliably, so the version gate comes first.
-  let size_dt_struct = if version >= DTB_LAST_COMP_VERSION {
+  if version < DTB_FIRST_SUPPORTED_VERSION {
+    raise Unsupported(
+      what="header version \{version.reinterpret_as_int()}, need \{DTB_FIRST_SUPPORTED_VERSION.reinterpret_as_int()} or later",
+    )
+  }
+  // Version 17 grew a second size word at byte 36. A version 16 header stops
+  // at 36 bytes, and its struct block runs to the start of the strings block
+  // — which is what dtc does with one: `flattree.c` bounds the struct block by
+  // the whole blob and stops reading at the `FDT_END` token, but the block it
+  // reports is everything up to `off_dt_strings`.
+  let size_dt_struct = if version >= DTB_STRUCT_SIZE_VERSION {
     let (v, _) = bounds.read_u32(Cursor::big(36L))
     v
   } else {
-    raise Unsupported(
-      what="header version \{version.reinterpret_as_int()}, need \{DTB_LAST_COMP_VERSION.reinterpret_as_int()} or later",
-    )
+    if off_dt_strings < off_dt_struct {
+      raise Inconsistent(
+        what="struct block",
+        detail="off_dt_strings \{off_dt_strings.to_int64()} is before off_dt_struct \{off_dt_struct.to_int64()}",
+      )
+    }
+    off_dt_strings - off_dt_struct
   }
   let header = Header::{
     totalsize: totalsize.to_int64(),
@@ -126,7 +141,11 @@ pub fn parse_header(bytes : Bytes) -> Header raise DtbError {
 /// nothing but padding between them.
 fn Header::validate(self : Header, bounds : Bounds) -> Unit raise DtbError {
   let total = bounds.length()
-  if self.totalsize <= DTB_HEADER_SIZE || self.totalsize > total {
+  // A version 16 header is 36 bytes rather than 40: the last word,
+  // `size_dt_struct`, arrived in version 17. Everything after the header is
+  // still 4-byte aligned, so the bound moves with the header and nothing else.
+  let header_size = self.header_size()
+  if self.totalsize <= header_size || self.totalsize > total {
     raise BadValue(field="totalsize", value=self.totalsize)
   }
   // Trusting totalsize over the actual buffer length is deliberate: a blob may
@@ -136,7 +155,7 @@ fn Header::validate(self : Header, bounds : Bounds) -> Unit raise DtbError {
   bounds.require(self.off_mem_rsvmap, 16L, "mem_rsvmap")
   bounds.require(self.off_dt_struct, self.size_dt_struct, "struct block")
   bounds.require(self.off_dt_strings, self.size_dt_strings, "strings block")
-  if self.off_mem_rsvmap < DTB_HEADER_SIZE {
+  if self.off_mem_rsvmap < header_size {
     raise Inconsistent(
       what="mem_rsvmap",
       detail="starts at \{self.off_mem_rsvmap} inside the header",
@@ -165,6 +184,19 @@ fn Header::validate(self : Header, bounds : Bounds) -> Unit raise DtbError {
       field="last_comp_version",
       value=self.last_comp_version.to_int64(),
     )
+  }
+}
+
+///|
+/// Size of this blob's header in bytes.
+///
+/// Version 16 and earlier have a 36-byte header; version 17 added
+/// `size_dt_struct` as a 40th byte.
+pub fn Header::header_size(self : Header) -> Int64 {
+  if self.version >= DTB_STRUCT_SIZE_VERSION {
+    DTB_HEADER_SIZE
+  } else {
+    DTB_HEADER_SIZE - 4L
   }
 }
 

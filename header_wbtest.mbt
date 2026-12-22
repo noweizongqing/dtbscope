@@ -65,3 +65,82 @@ test "truncated blob" {
     content="unexpected end at offset 0: needed 40 bytes, 20 available",
   )
 }
+
+///|
+/// A version 16 header has no `size_dt_struct` field: the struct block runs to
+/// the start of the strings block.
+///
+/// `dtc -V 16` emits exactly this and `dtc -I dtb` reads it back, so refusing
+/// version 16 made a blob dtc accepts unreadable here. The conversion is done
+/// on a v17 fixture by dropping the 40th header byte and shifting every offset
+/// down by four.
+fn as_version_16(blob : Bytes) -> Bytes raise {
+  let bounds = Bounds::of_bytes(blob)
+  let cur = Cursor::big(0L)
+  let (magic, cur) = bounds.read_u32(cur)
+  let (totalsize, cur) = bounds.read_u32(cur)
+  let (off_struct, cur) = bounds.read_u32(cur)
+  let (off_strings, cur) = bounds.read_u32(cur)
+  let (off_memrsv, cur) = bounds.read_u32(cur)
+  ignore(bounds.read_u32(cur))
+  let cur = Cursor::big(24L)
+  ignore(bounds.read_u32(cur))
+  let cur = Cursor::big(28L)
+  let (boot_cpuid, cur) = bounds.read_u32(cur)
+  let (size_strings, _) = bounds.read_u32(cur)
+  let out = Buffer(capacity=blob.length() - 4)
+  let put = fn(v : UInt32) {
+    let raw = v.reinterpret_as_int()
+    out.write_byte(((raw >> 24) & 0xFF).to_byte())
+    out.write_byte(((raw >> 16) & 0xFF).to_byte())
+    out.write_byte(((raw >> 8) & 0xFF).to_byte())
+    out.write_byte((raw & 0xFF).to_byte())
+  }
+  put(magic)
+  put(totalsize - 4U)
+  put(off_struct - 4U)
+  put(off_strings - 4U)
+  put(off_memrsv - 4U)
+  put(16U)
+  put(16U)
+  put(boot_cpuid)
+  put(size_strings)
+  for i in 40..<blob.length() {
+    out.write_byte(blob.at(i))
+  }
+  out.to_bytes()
+}
+
+///|
+/// A version 16 blob reads the same as the version 17 one it came from.
+test "header: version 16 has no size_dt_struct and reads the same" {
+  let v17 = fixture_minimal()
+  let v16 = as_version_16(v17)
+  let h = parse_header(v16)
+  inspect(h.version, content="16")
+  inspect(h.size_dt_struct, content="232")
+  let a = emit_source(parse_tree(v17))
+  let b = emit_source(parse_tree(v16))
+  inspect(a == b, content="true")
+}
+
+///|
+/// A version older than 16 is refused by name rather than parsed on a guess.
+test "header: version 15 is refused" {
+  let bytes = fixture_minimal()
+  let damaged = Buffer(capacity=bytes.length())
+  for i in 0..<bytes.length() {
+    if i == 23 {
+      damaged.write_byte((0x0F : Int32).to_byte())
+    } else {
+      damaged.write_byte(bytes.at(i))
+    }
+  }
+  let out = try {
+    let _ = parse_header(damaged.to_bytes())
+    "accepted"
+  } catch {
+    e => e.to_string()
+  }
+  inspect(out.contains("header version 15"), content="true")
+}

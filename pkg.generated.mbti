@@ -231,6 +231,7 @@ pub(all) struct Header {
   size_dt_strings : Int64
   size_dt_struct : Int64
 }
+pub fn Header::header_size(Self) -> Int64
 pub fn Header::is_modern(Self) -> Bool
 pub fn Header::size(Self) -> Int64
 
