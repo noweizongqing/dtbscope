@@ -1402,17 +1402,33 @@ fn Parser::parse_node_body(
   self.advance()
   let properties : Array[SourceProperty] = []
   let children : Array[SourceNode] = []
-  let node_labels : Array[String] = []
   let deletes : Array[String] = []
   let mut omit_if_no_ref = false
+  // Labels read so far in this body. dtc attaches them to the next
+  // `DT_PROPNODENAME`, whether that names a property or a node, and then
+  // `add_property` throws them away: a property carries no labels, and neither
+  // the parent node nor a later child picks them up. Carrying them across a
+  // property line instead put the `lab:` of `lab: a = <1>;` on the next child,
+  // so `-@` exported a symbol pointing at a node the source never labelled.
+  let pending_labels : Array[String] = []
   while !self.at_eof() {
     if same_kind(self.current.kind, RBrace) {
+      // A label with nothing behind it names no node, and dtc's grammar has no
+      // production for it: `{ lab: }` is a syntax error rather than a body with
+      // a stray label.
+      if pending_labels.length() > 0 {
+        raise Unexpected(
+          token=self.current.kind,
+          expected="a node or property after the label",
+          span=self.current.span,
+        )
+      }
       self.advance()
       self.expect_kind(Semicolon, "';' after '}'")
       self.advance()
       return {
         name,
-        labels: node_labels.copy(),
+        labels: pending_labels.copy(),
         properties,
         children,
         deletes,
@@ -1496,6 +1512,10 @@ fn Parser::parse_node_body(
           // had, so `&s { p = <1>; /delete-property/ p; }` came out with `p`
           // still on the node.
           deletes.push(name)
+          // A label in front of `/delete-property/` belongs to the property
+          // (dtc's `propdef: DT_LABEL propdef`), and a property has no labels
+          // that reach the blob, so it goes no further.
+          pending_labels.clear()
           continue
         }
         Some("omit-if-no-ref") => {
@@ -1511,7 +1531,7 @@ fn Parser::parse_node_body(
     let (ident, ident_span) = self.take_ident("a node or property name")
     if same_kind(self.current.kind, Colon) {
       self.advance()
-      node_labels.push(ident)
+      pending_labels.push(ident)
       ignore(ident_span)
       continue
     }
@@ -1531,13 +1551,25 @@ fn Parser::parse_node_body(
           span=ident_span,
         )
       }
+      // `/omit-if-no-ref/` is only a prefix of a subnode in dtc's grammar
+      // (`subnode: DT_OMIT_NO_REF subnode`), so putting it in front of a
+      // property is a syntax error there rather than a marker with no effect.
+      if omit_if_no_ref {
+        raise Unexpected(
+          token=self.current.kind,
+          expected="a node after /omit-if-no-ref/",
+          span=ident_span,
+        )
+      }
       properties.push(self.parse_property(ident, ident_span))
+      // The labels named a property, which has no use for them.
+      pending_labels.clear()
       continue
     }
     if same_kind(self.current.kind, LBrace) {
       let child = self.parse_node(ident)
-      children.push({ ..child, labels: node_labels.copy(), omit_if_no_ref, })
-      node_labels.clear()
+      children.push({ ..child, labels: pending_labels.copy(), omit_if_no_ref, })
+      pending_labels.clear()
       omit_if_no_ref = false
       continue
     }

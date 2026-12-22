@@ -64,6 +64,12 @@ pub(all) struct LabelTable {
   labels : Map[String, String]
   /// Path to the number an explicit `phandle` property already gave it.
   explicit : Map[String, UInt32]
+  /// Every node path in the tree, so a path reference can be checked against
+  /// the nodes that exist rather than looked up on demand. dtc resolves a
+  /// `&{...}` reference with `get_node_by_ref`, which reports a path naming no
+  /// node as an error; without the set a `PathRef` to a typo'd path silently
+  /// became a phandle.
+  paths : Map[String, Bool]
 }
 
 ///|
@@ -81,6 +87,12 @@ fn collect_labels(
   path : String,
   table : LabelTable,
 ) -> Unit raise ResolveError {
+  // A removed node is not part of the tree, so a path that only reaches
+  // through one names nothing.
+  if node.is_delete {
+    return
+  }
+  table.paths.set(path, true)
   for label in node.labels {
     match table.labels.get(label) {
       Some(existing) =>
@@ -147,6 +159,85 @@ fn join_path(parent : String, name : String) -> String {
 }
 
 ///|
+/// Resolves a `&{...}` reference the way dtc's `get_node_by_ref` does, and
+/// returns the path of the node it names, or None when it names none.
+///
+/// Two spellings arrive here. `&{/a/b}` is an absolute path. `&{label/a/b}`
+/// names a label and then walks a path under the node that label is bound to,
+/// which is how a patch block reaches a node it declared itself: at the point
+/// the reference is written there is no absolute path to it. dtc uses one
+/// function for both (`get_node_by_ref`), and the two halves behave slightly
+/// differently from the obvious implementation:
+///
+///   * `/` on its own returns the root, but `""` also does, and
+///   * a trailing slash is harmless because `get_node_by_path` recurses into
+///     the empty tail, which returns the node it was called on.
+///
+/// Leaving the relative form unresolved produced a `PathRef` whose key matched
+/// no assigned path, so the reference either failed with a confusing "unknown
+/// path" or — when the label alone happened to be a node — silently pointed at
+/// the wrong one.
+fn resolve_reference_path(table : LabelTable, inner : String) -> String? {
+  if inner == "/" {
+    return Some(ROOT_PATH)
+  }
+  // A leading slash means the whole thing is a path. Anything else is a label,
+  // optionally followed by a path relative to the node it names.
+  let (base, rest) = if inner.has_prefix("/") {
+    (ROOT_PATH, inner)
+  } else {
+    let mut cut = inner.length()
+    for i in 0..<inner.length() {
+      if inner.get_char(i).unwrap() == '/' {
+        cut = i
+        break
+      }
+    }
+    let label = inner[:cut].to_owned()
+    let tail = if cut < inner.length() { inner[cut:].to_owned() } else { "" }
+    match table.labels.get(label) {
+      Some(path) => (path, tail)
+      None => return None
+    }
+  }
+  // `get_node_by_path` returns its own node for an empty path, so an empty
+  // tail means the label's node itself.
+  if rest == "" {
+    return Some(base)
+  }
+  let joined = normalize_join(base, rest)
+  if table.paths.get(joined) is Some(_) {
+    Some(joined)
+  } else {
+    None
+  }
+}
+
+///|
+/// Joins a base path and a possibly multi-segment tail, dropping the repeated
+/// and trailing slashes `get_node_by_path` skips over.
+fn normalize_join(base : String, rest : String) -> String {
+  let pieces : Array[String] = []
+  let mut start = 0
+  for i in 0..<rest.length() {
+    if rest.get_char(i).unwrap() == '/' {
+      if i > start {
+        pieces.push(rest[start:i].to_owned())
+      }
+      start = i + 1
+    }
+  }
+  if rest.length() > start {
+    pieces.push(rest[start:].to_owned())
+  }
+  let mut out = base
+  for piece in pieces {
+    out = if out == "/" { "/" + piece } else { out + "/" + piece }
+  }
+  out
+}
+
+///|
 /// Assigns numbers to every node that needs one, and rewrites references into
 /// cells.
 ///
@@ -209,7 +300,11 @@ fn resolve_with(
   file : SourceFile,
   symbols : Bool,
 ) -> SourceFile raise ResolveError {
-  let table : LabelTable = { labels: Map([]), explicit: Map([]), }
+  let table : LabelTable = {
+    labels: Map([]),
+    explicit: Map([]),
+    paths: Map([]),
+  }
   collect_labels(file.root, ROOT_PATH, table)
   let order : Array[String] = []
   let assigned : Map[String, UInt32] = Map([])
@@ -253,6 +348,13 @@ fn resolve_with(
   collect_referenced_paths(file.root, table, referenced)
   let root = drop_unreferenced(rewritten, referenced, ROOT_PATH)
   if !symbols {
+    return { ..file, root, }
+  }
+  // No label anywhere means no `/__symbols__` at all: `generate_label_tree`
+  // returns early through `any_label_tree`, so `dtc -@` on a source without
+  // labels emits nothing. Writing an empty node instead changed the bytes of
+  // every blob built with the flag.
+  if table.labels.is_empty() {
     return { ..file, root, }
   }
   let children : Array[SourceNode] = []
@@ -366,14 +468,22 @@ fn collect_parts(
           Some(path) => acc.set(path, true)
           None => raise UnknownLabel(label~)
         }
-      PathRef(path) => acc.set(path, true)
+      PathRef(inner) =>
+        match resolve_reference_path(table, inner) {
+          Some(path) => acc.set(path, true)
+          None => raise UnknownPath(path=inner)
+        }
       // A bare reference keeps its target alive against `/omit-if-no-ref/`
       // even though it produces a path string rather than a phandle. dtc's
       // `fixup_path_references` calls `reference_node` on the target for
       // exactly this reason.
       PathString(label) =>
         if label.has_prefix("&{") {
-          acc.set(label[2:label.length() - 1].to_owned(), true)
+          let inner = label[2:label.length() - 1].to_owned()
+          match resolve_reference_path(table, inner) {
+            Some(path) => acc.set(path, true)
+            None => raise UnknownPath(path=inner)
+          }
         } else {
           let name = label[1:].to_owned()
           match table.labels.get(name) {
@@ -458,7 +568,11 @@ fn collect_order_value(
           Some(path) => push_unique(order, path)
           None => raise UnknownLabel(label~)
         }
-      PathRef(path) => push_unique(order, path)
+      PathRef(inner) =>
+        match resolve_reference_path(table, inner) {
+          Some(path) => push_unique(order, path)
+          None => raise UnknownPath(path=inner)
+        }
       // A bare reference does *not* take part in phandle numbering. It becomes
       // a path string, and dtc's `fixup_phandle_references` walks only
       // REF_PHANDLE markers, of which a bare reference has none. The target is
@@ -567,12 +681,20 @@ fn rewrite_alias_parts(
           Some(path) => out.push(Text(path))
           None => raise UnknownLabel(label~)
         }
-      PathRef(path) => out.push(Text(path))
+      PathRef(inner) =>
+        match resolve_reference_path(table, inner) {
+          Some(path) => out.push(Text(path))
+          None => raise UnknownPath(path=inner)
+        }
       // Already a path string by construction, so the alias and non-alias
       // rewrites agree on it and this case only needs to resolve the label.
       PathString(label) =>
         if label.has_prefix("&{") {
-          out.push(Text(label[2:label.length() - 1].to_owned()))
+          let inner = label[2:label.length() - 1].to_owned()
+          match resolve_reference_path(table, inner) {
+            Some(path) => out.push(Text(path))
+            None => raise UnknownPath(path=inner)
+          }
         } else {
           let name = label[1:].to_owned()
           match table.labels.get(name) {
@@ -611,10 +733,14 @@ fn rewrite_parts(
             }
           None => raise UnknownLabel(label~)
         }
-      PathRef(path) =>
-        match assigned.get(path) {
-          Some(v) => out.push(Cells([v.reinterpret_as_int().to_uint64()]))
-          None => raise UnknownPath(path~)
+      PathRef(inner) =>
+        match resolve_reference_path(table, inner) {
+          Some(path) =>
+            match assigned.get(path) {
+              Some(v) => out.push(Cells([v.reinterpret_as_int().to_uint64()]))
+              None => raise UnknownPath(path=inner)
+            }
+          None => raise UnknownPath(path=inner)
         }
       // A bare `&label` outside `<...>` is a path string, so it resolves to the
       // target's full path with its NUL, exactly like a string literal. This is
@@ -622,7 +748,11 @@ fn rewrite_parts(
       // number where the kernel expects a path.
       PathString(label) =>
         if label.has_prefix("&{") {
-          out.push(Text(label[2:label.length() - 1].to_owned()))
+          let inner = label[2:label.length() - 1].to_owned()
+          match resolve_reference_path(table, inner) {
+            Some(path) => out.push(Text(path))
+            None => raise UnknownPath(path=inner)
+          }
         } else {
           let name = label[1:].to_owned()
           match table.labels.get(name) {

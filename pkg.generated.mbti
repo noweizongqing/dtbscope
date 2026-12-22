@@ -235,6 +235,7 @@ pub fn Header::size(Self) -> Int64
 pub(all) struct LabelTable {
   labels : Map[String, String]
   explicit : Map[String, UInt32]
+  paths : Map[String, Bool]
 }
 
 pub(all) struct Lexer {

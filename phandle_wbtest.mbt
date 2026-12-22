@@ -251,3 +251,130 @@ test "phandle: a high explicit value leaves a hole" {
     }
   }
 }
+
+///|
+/// `&{label/path}` resolves relative to the node the label names.
+///
+/// The kernel writes this form inside a patch block, where the node a patch
+/// declares has no absolute path yet. Treating the whole thing as a single
+/// label matched nothing, and dtc resolves it.
+test "phandle: a label-relative path reference resolves" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  q = <&{a/xx}>;
+      #|  a: a { xx: xx { }; };
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  for c in tree.root.children {
+    if c.name == "a" {
+      for inner in c.children {
+        if inner.name == "xx" {
+          let mut found = false
+          for p in inner.properties {
+            if p.name == "phandle" {
+              found = true
+            }
+          }
+          inspect(found, content="true")
+        }
+      }
+    }
+  }
+}
+
+///|
+/// A path reference that names no node is an error, not a silent phandle.
+///
+/// dtc's `get_node_by_ref` returns NULL here and the reference check fails the
+/// file. Accepting it produced a blob whose cell pointed at whatever number the
+/// missing node would have had.
+test "phandle: a path reference to a missing node is rejected" {
+  let result = try {
+    let _ = encode_source(
+      (
+        #|/dts-v1/;
+        #|/ {
+        #|  q = <&{/does/not/exist}>;
+        #|  a { };
+        #|};
+      ),
+    )
+    "accepted"
+  } catch {
+    UnknownPath(path~) => "unknown path: " + path
+    e => "other: " + e.to_string()
+  }
+  inspect(result, content="unknown path: /does/not/exist")
+}
+
+///|
+/// A bare `&{...}` alias value goes through the same path resolution.
+///
+/// The alias rewrite and the phandle rewrite are separate functions, so a fix
+/// in one does not reach the other; both now resolve the braced form through
+/// `resolve_reference_path`.
+test "phandle: a bare path reference in an alias resolves" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  aliases { serial = &{soc/uart}; };
+      #|  soc: soc { uart: uart { }; };
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  for c in tree.root.children {
+    if c.name == "aliases" {
+      for p in c.properties {
+        if p.name == "serial" {
+          let bounds = Bounds::of_bytes(p.value)
+          let text = bounds.cstr(0L, bounds.length()) catch { _ => ("", 0L) }
+          inspect(text.0, content="/soc/uart")
+        }
+      }
+    }
+  }
+}
+
+///|
+/// A bare `&{...}` alias value naming no node is rejected the same way.
+test "phandle: a bare path reference to a missing node is rejected" {
+  let result = try {
+    let _ = encode_source(
+      (
+        #|/dts-v1/;
+        #|/ {
+        #|  aliases { serial = &{/nope}; };
+        #|  a { };
+        #|};
+      ),
+    )
+    "accepted"
+  } catch {
+    UnknownPath(path~) => "unknown path: " + path
+    e => "other: " + e.to_string()
+  }
+  inspect(result, content="unknown path: /nope")
+}
+
+///|
+/// `-@` with no label anywhere writes no `/__symbols__` at all.
+///
+/// dtc's `generate_label_tree` returns early when the tree has no labelled
+/// node, so the node is absent rather than present and empty. Writing an empty
+/// one changed the bytes of every blob built with the flag.
+test "phandle: no symbols node when no node is labelled" {
+  let file = export_symbols(parse_source("/dts-v1/;\n/ { a = <1>; c { }; };\n"))
+  let mut found = false
+  for c in file.root.children {
+    if c.name == "__symbols__" {
+      found = true
+    }
+  }
+  inspect(found, content="false")
+}

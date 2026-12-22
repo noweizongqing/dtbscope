@@ -661,3 +661,57 @@ test "a string with an emoji compiles" {
     _ => raise Failure("not text")
   }
 }
+
+///|
+/// A label in front of a property does not attach to the next child node.
+///
+/// dtc's grammar attaches a `DT_LABEL` to the `propdef` that follows, and
+/// `add_property` discards the labels because a property carries none that
+/// reach the blob. Carrying the label forward instead put it on the next child,
+/// so `-@` exported a `__symbols__` entry pointing at a node the source never
+/// labelled.
+test "parse: a label on a property does not reach the next child" {
+  let file = export_symbols(
+    parse_source(
+      (
+        #|/dts-v1/;
+        #|/ { lab: a = <1>; c { }; };
+      ),
+    ),
+  )
+  let mut written = false
+  for child in file.root.children {
+    if child.name != "__symbols__" {
+      continue
+    }
+    if child.properties.length() > 0 {
+      written = true
+    }
+  }
+  inspect(written, content="false")
+}
+
+///|
+/// A label with nothing behind it is a syntax error, as it is for dtc.
+test "parse: a dangling label is rejected" {
+  let result = try {
+    let _ = parse_source("/dts-v1/;\n/ { lab: };\n")
+    "accepted"
+  } catch {
+    _ => "rejected"
+  }
+  inspect(result, content="rejected")
+}
+
+///|
+/// `/omit-if-no-ref/` only precedes a subnode in dtc's grammar, so putting it in
+/// front of a property is a syntax error rather than a marker with no effect.
+test "parse: omit-if-no-ref before a property is rejected" {
+  let result = try {
+    let _ = parse_source("/dts-v1/;\n/ { /omit-if-no-ref/ a = <1>; };\n")
+    "accepted"
+  } catch {
+    _ => "rejected"
+  }
+  inspect(result, content="rejected")
+}
