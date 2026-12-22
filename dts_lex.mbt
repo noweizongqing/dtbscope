@@ -403,11 +403,18 @@ fn is_size_suffix(c : Char) -> Bool {
 ///|
 /// Scans a double-quoted string, resolving escapes.
 ///
-/// DTS strings are byte strings in the C sense: the only escapes the format
-/// itself gives meaning to are `\"`, `\\` and the octal/hex forms that a C
-/// preprocessor would have expanded before dtc ever sees the file. The common
-/// ones here are the C set, and an unknown escape is an error rather than a
-/// literal backslash, because a silently swallowed `\q` hides a typo.
+/// DTS strings are byte strings in the C sense, and the escape set is dtc's
+/// `get_escape_char`. Two details of that function are easy to get wrong and
+/// both are reproduced here:
+///
+///   * an octal escape is one to three digits, not one — `\101` is `A` — and
+///     `strtol` stops at the first non-octal digit, so `\08` is a NUL followed
+///     by a literal `8`.
+///   * an escape with no meaning is the character itself. dtc does not reject
+///     `\q`, it emits `q`, and a source that leans on that compiles there.
+///
+/// The one deliberate divergence is a raw newline, refused here with a message
+/// that points at the opening quote; see the comment on the check.
 fn Lexer::scan_string(self : Lexer, start : Span) -> TokenKind raise LexerError {
   let buf = StringBuilder()
   self.bump()
@@ -427,49 +434,7 @@ fn Lexer::scan_string(self : Lexer, start : Span) -> TokenKind raise LexerError 
       raise UnterminatedString(start~)
     }
     if c == '\\' {
-      let escape_span = self.span()
-      self.bump()
-      if self.at_end() {
-        raise UnterminatedString(start~)
-      }
-      let e = self.peek(0)
-      let decoded = match e {
-        'n' => Some(0x0A)
-        't' => Some(0x09)
-        'r' => Some(0x0D)
-        '0' => Some(0x00)
-        'a' => Some(0x07)
-        'b' => Some(0x08)
-        'f' => Some(0x0C)
-        'v' => Some(0x0B)
-        '\\' => Some(0x5C)
-        '"' => Some(0x22)
-        '\'' => Some(0x27)
-        'x' => {
-          self.bump()
-          let mut n = 0
-          let mut count = 0
-          while count < 2 && !self.at_end() && is_hex(self.peek(0)) {
-            n = n * 16 + hex_value(self.peek(0))
-            self.bump()
-            count = count + 1
-          }
-          if count == 0 {
-            raise BadEscape(char='x', span=escape_span)
-          }
-          Some(n)
-        }
-        _ => None
-      }
-      match decoded {
-        Some(code) => {
-          buf.write_char(code.unsafe_to_char())
-          if e != 'x' {
-            self.bump()
-          }
-        }
-        None => raise BadEscape(char=e, span=escape_span)
-      }
+      buf.write_char(self.scan_escape())
     } else {
       buf.write_char(c)
       self.bump()
@@ -477,8 +442,78 @@ fn Lexer::scan_string(self : Lexer, start : Span) -> TokenKind raise LexerError 
   }
   // Every branch inside the loop returns or raises, so the only way to reach
   // this point is a compiler bug; returning an empty string keeps the type
-  // checker happy without pretending the case is reachable.
+  // checker happy without pretending the case is unreachable.
   String("")
+}
+
+///|
+/// Decodes one backslash escape, leaving the cursor after it.
+///
+/// The cursor starts on the backslash. The result is the byte the escape
+/// stands for, which may be a NUL: a string is bytes, not text, so `\0` is a
+/// legitimate character and the surrounding code keeps the length separately.
+fn Lexer::scan_escape(self : Lexer) -> Char raise LexerError {
+  let escape_span = self.span()
+  self.bump()
+  if self.at_end() {
+    raise UnterminatedString(start=escape_span)
+  }
+  let e = self.peek(0)
+  let simple = match e {
+    'n' => Some(0x0A)
+    't' => Some(0x09)
+    'r' => Some(0x0D)
+    'a' => Some(0x07)
+    'b' => Some(0x08)
+    'f' => Some(0x0C)
+    'v' => Some(0x0B)
+    '\\' => Some(0x5C)
+    '"' => Some(0x22)
+    '\'' => Some(0x27)
+    _ => None
+  }
+  match simple {
+    Some(code) => {
+      self.bump()
+      code.unsafe_to_char()
+    }
+    None =>
+      if e == 'x' {
+        // Up to two hex digits, and at least one: `\x` with nothing after it
+        // is the one escape dtc refuses outright.
+        self.bump()
+        let mut n = 0
+        let mut count = 0
+        while count < 2 && !self.at_end() && is_hex(self.peek(0)) {
+          n = n * 16 + hex_value(self.peek(0))
+          self.bump()
+          count = count + 1
+        }
+        if count == 0 {
+          raise BadEscape(char='x', span=escape_span)
+        }
+        (n & 0xFF).unsafe_to_char()
+      } else if e >= '0' && e <= '7' {
+        // An octal escape reads one to three octal digits. No digit is consumed
+        // before the loop, which is what lets the first one count towards the
+        // three — dtc rewinds its index for the same reason.
+        let mut n = 0
+        let mut count = 0
+        while count < 3 &&
+              !self.at_end() &&
+              self.peek(0) >= '0' &&
+              self.peek(0) <= '7' {
+          n = n * 8 + (self.peek(0).to_int() - 0x30)
+          self.bump()
+          count = count + 1
+        }
+        (n & 0xFF).unsafe_to_char()
+      } else {
+        // No meaning: the character stands for itself, as in dtc.
+        self.bump()
+        e
+      }
+  }
 }
 
 ///|
@@ -498,60 +533,12 @@ fn Lexer::scan_char_literal(
     raise UnterminatedString(start~)
   }
   let c = self.peek(0)
-  let mut code = 0
-  let mut done = false
-  if c == '\\' {
-    let escape_span = self.span()
-    self.bump()
-    if self.at_end() {
-      raise UnterminatedString(start~)
-    }
-    let e = self.peek(0)
-    let simple = match e {
-      'n' => Some(0x0A)
-      't' => Some(0x09)
-      'r' => Some(0x0D)
-      '0' => Some(0x00)
-      'a' => Some(0x07)
-      'b' => Some(0x08)
-      'f' => Some(0x0C)
-      'v' => Some(0x0B)
-      '\\' => Some(0x5C)
-      '"' => Some(0x22)
-      '\'' => Some(0x27)
-      _ => None
-    }
-    match simple {
-      Some(v) => {
-        self.bump()
-        code = v
-        done = true
-      }
-      None =>
-        if e == 'x' {
-          self.bump()
-          let mut n = 0
-          let mut count = 0
-          while count < 2 && !self.at_end() && is_hex(self.peek(0)) {
-            n = n * 16 + hex_value(self.peek(0))
-            self.bump()
-            count = count + 1
-          }
-          if count == 0 {
-            raise BadEscape(char='x', span=escape_span)
-          }
-          code = n
-          done = true
-        } else {
-          raise BadEscape(char=e, span=escape_span)
-        }
-    }
+  let code = if c == '\\' {
+    self.scan_escape().to_int()
   } else {
-    code = c.to_int()
     self.bump()
-    done = true
+    c.to_int()
   }
-  ignore(done)
   if self.at_end() || self.peek(0) != '\'' {
     raise UnterminatedString(start~)
   }

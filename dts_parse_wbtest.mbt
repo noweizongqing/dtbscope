@@ -529,3 +529,72 @@ test "memreserve" {
   inspect(file.memreserves[0].0, content="268435456")
   inspect(file.memreserves[0].1, content="16384")
 }
+
+///|
+/// Escapes decode the way dtc's `get_escape_char` does.
+///
+/// An octal escape is one to three digits, so `\101` is `A` and `\7` is a
+/// bell. An escape with no meaning is the character itself: dtc emits `q` for
+/// `\q` rather than refusing it, and a source written for dtc may rely on
+/// that. Both forms were wrong before — the octal one was refused and the
+/// unknown one too, which made this compiler stricter than the tool it claims
+/// to match, and stricter in a way that silently changed a string's bytes.
+test "escapes follow dtc's escape table" {
+  let root = root_of("/dts-v1/; / { a = \"\\101\\7\\12\\0\"; };")
+  match find_prop(root, "a").value.parts[0] {
+    Text(s) => {
+      inspect(s.length(), content="4")
+      inspect(s.get_char(0).unwrap().to_int(), content="65")
+      inspect(s.get_char(1).unwrap().to_int(), content="7")
+      inspect(s.get_char(2).unwrap().to_int(), content="10")
+      inspect(s.get_char(3).unwrap().to_int(), content="0")
+    }
+    _ => raise Failure("not text")
+  }
+}
+
+///|
+/// An unknown escape is the character itself, which is what dtc does.
+test "an unknown escape stands for its character" {
+  let root = root_of("/dts-v1/; / { a = \"\\q\\z\"; };")
+  match find_prop(root, "a").value.parts[0] {
+    Text(s) => {
+      inspect(s.length(), content="2")
+      inspect(s.get_char(0).unwrap().to_int(), content="113")
+      inspect(s.get_char(1).unwrap().to_int(), content="122")
+    }
+    _ => raise Failure("not text")
+  }
+}
+
+///|
+/// An octal escape stops at the first digit that is not octal.
+///
+/// `\08` is a NUL followed by a literal `8`, which is what `strtol` does when
+/// it parses the octal number. Reading both digits as one value would produce
+/// a single wrong byte instead of two right ones. The old code got this case
+/// silently wrong rather than refusing it, which is worse.
+test "an octal escape stops at a non-octal digit" {
+  let root = root_of("/dts-v1/; / { a = \"\\08\"; };")
+  match find_prop(root, "a").value.parts[0] {
+    Text(s) => {
+      inspect(s.length(), content="2")
+      inspect(s.get_char(0).unwrap().to_int(), content="0")
+      inspect(s.get_char(1).unwrap().to_int(), content="56")
+    }
+    _ => raise Failure("not text")
+  }
+}
+
+///|
+/// A character literal uses the same escape table as a string.
+test "character literals share the escape table" {
+  let root = root_of("/dts-v1/; / { a = <('\\101') ('\\q')>; };")
+  match find_prop(root, "a").value.parts[0] {
+    Cells(cells) => {
+      inspect(cells[0], content="65")
+      inspect(cells[1], content="113")
+    }
+    _ => raise Failure("not cells")
+  }
+}
