@@ -70,6 +70,25 @@ pub(all) struct LabelTable {
   /// node as an error; without the set a `PathRef` to a typo'd path silently
   /// became a phandle.
   paths : Map[String, Bool]
+  /// Whether a reference that resolves to nothing is left in place instead of
+  /// raising.
+  ///
+  /// Building an overlay needs this: a plugin refers to labels the base tree
+  /// supplies, and at this point those are exactly the references that resolve
+  /// to nothing. dtc behaves the same way — `fixup_phandle_references` records
+  /// an unresolved entry instead of failing when the source is a plugin. The
+  /// references that survive are what `collect_plugin_fixups` turns into
+  /// placeholders.
+  lenient : Bool
+  /// Where the tree referred to a node it also contains, in the order the
+  /// references appear, as `(node path, property, byte offset)`.
+  ///
+  /// Only a lenient resolution fills this in, because it is only meaningful for
+  /// a plugin: a reference the plugin resolves against itself still has to be
+  /// relocated once the loader places the overlay's nodes, and the offsets that
+  /// says where are exactly these. dtc's `generate_local_fixups_tree` walks the
+  /// same markers for the same reason.
+  locals : Array[(String, String, Int32)]
 }
 
 ///|
@@ -253,7 +272,7 @@ fn normalize_join(base : String, rest : String) -> String {
 /// References under `/aliases` do not count. They become path strings rather
 /// than phandles, so a node reached only through an alias gets no number.
 pub fn resolve_references(file : SourceFile) -> SourceFile raise ResolveError {
-  resolve_with(file, false)
+  resolve_with(file, false, false)
 }
 
 ///|
@@ -271,7 +290,20 @@ pub fn resolve_references(file : SourceFile) -> SourceFile raise ResolveError {
 /// labelled node from having to be referenced before an overlay can point at
 /// it.
 pub fn export_symbols(file : SourceFile) -> SourceFile raise ResolveError {
-  resolve_with(file, true)
+  resolve_with(file, true, false)
+}
+
+///|
+/// Resolution for a plugin source, where a reference the tree cannot resolve is
+/// left in place rather than failing.
+///
+/// A plugin names nodes the base tree owns, and those references are exactly
+/// the ones that resolve to nothing here. They stay as `Ref` and `PathRef` so
+/// that `build_overlay` can turn each into a placeholder and a `__fixups__`
+/// entry. dtc draws the same line in `fixup_phandle_references`: a plugin gets
+/// an unresolved entry where a normal source gets an error.
+pub fn resolve_plugin(file : SourceFile) -> SourceFile raise ResolveError {
+  resolve_with(file, false, true)
 }
 
 ///|
@@ -299,11 +331,14 @@ fn any_assigned(assigned : Map[String, UInt32], value : UInt32) -> Bool {
 fn resolve_with(
   file : SourceFile,
   symbols : Bool,
+  lenient : Bool,
 ) -> SourceFile raise ResolveError {
   let table : LabelTable = {
     labels: Map([]),
     explicit: Map([]),
     paths: Map([]),
+    lenient,
+    locals: [],
   }
   collect_labels(file.root, ROOT_PATH, table)
   let order : Array[String] = []
@@ -339,6 +374,13 @@ fn resolve_with(
       }
     }
   }
+  // Rewriting is where a reference stops existing: a `PathRef` becomes a cell
+  // and there is no marker left to say it was ever a reference. The offsets
+  // `__local_fixups__` needs are therefore collected here, on the way past.
+  let locals : Array[(String, String, Int32)] = []
+  if lenient {
+    collect_local_offsets(file.root, ROOT_PATH, table, locals)
+  }
   let rewritten = rewrite_node(file.root, ROOT_PATH, table, assigned)
   // `/omit-if-no-ref/` is applied last: a node marked with it is dropped when
   // nothing referred to it, and "referred to" is only known once every
@@ -348,21 +390,112 @@ fn resolve_with(
   collect_referenced_paths(file.root, table, referenced)
   let root = drop_unreferenced(rewritten, referenced, ROOT_PATH)
   if !symbols {
-    return { ..file, root, }
+    return { ..file, root, locals, }
   }
   // No label anywhere means no `/__symbols__` at all: `generate_label_tree`
   // returns early through `any_label_tree`, so `dtc -@` on a source without
   // labels emits nothing. Writing an empty node instead changed the bytes of
   // every blob built with the flag.
   if table.labels.is_empty() {
-    return { ..file, root, }
+    return { ..file, root, locals, }
   }
   let children : Array[SourceNode] = []
   for child in root.children {
     children.push(child)
   }
   children.push(symbols_node(table, assigned))
-  { ..file, root: { ..root, children, }, }
+  { ..file, root: { ..root, children, }, locals, }
+}
+
+///|
+/// Records where a plugin refers to a node it also declared.
+///
+/// The walk mirrors `rewrite_node` so that the offsets agree with the bytes
+/// that rewrite produces; anything the rewrite turns into a cell has a marker
+/// in dtc and an offset here. A reference that resolved to nothing is skipped:
+/// it becomes a placeholder in `__fixups__` and is the base tree's business,
+/// not a local relocation.
+fn collect_local_offsets(
+  node : SourceNode,
+  path : String,
+  table : LabelTable,
+  out : Array[(String, String, Int32)],
+) -> Unit {
+  if node.is_delete {
+    return
+  }
+  let in_aliases = node.name == "aliases"
+  for prop in node.properties {
+    if prop.is_delete || in_aliases {
+      continue
+    }
+    collect_local_parts(prop.value.parts, path, prop.name, table, out, 0)
+  }
+  for child in node.children {
+    if child.is_delete {
+      continue
+    }
+    collect_local_offsets(child, join_path(path, child.name), table, out)
+  }
+}
+
+///|
+/// Walks one value tracking the byte offset, recording the ones a plugin
+/// resolved itself.
+fn collect_local_parts(
+  parts : Array[ValuePart],
+  path : String,
+  property : String,
+  table : LabelTable,
+  out : Array[(String, String, Int32)],
+  offset : Int32,
+) -> Unit {
+  let mut at = offset
+  for part in parts {
+    match part {
+      Ref(_) | PathRef(_) | PathString(_) => {
+        // Resolved by the plugin or not, the cell occupies four bytes either
+        // way; only a resolved one needs relocating.
+        if part_resolves_locally(part, table) {
+          out.push((path, property, at))
+        }
+        at = at + 4
+      }
+      Cells(cells) => at = at + cells.length() * 4
+      Refs(inner) => {
+        collect_local_parts(inner, path, property, table, out, at)
+        at = at + parts_length(inner)
+      }
+      other => at = at + value_part_length(other)
+    }
+  }
+}
+
+///|
+/// Whether a reference names a node the plugin's own tree contains.
+fn part_resolves_locally(part : ValuePart, table : LabelTable) -> Bool {
+  match part {
+    Ref(label) => table.labels.get(label) is Some(_)
+    PathRef(inner) => resolve_reference_path(table, inner) is Some(_)
+    PathString(label) =>
+      if label.has_prefix("&{") {
+        resolve_reference_path(table, label[2:label.length() - 1].to_owned())
+        is Some(_)
+      } else {
+        table.labels.get(label[1:].to_owned()) is Some(_)
+      }
+    _ => false
+  }
+}
+
+///|
+/// Byte length of a list of value parts.
+fn parts_length(parts : Array[ValuePart]) -> Int32 {
+  let mut total = 0
+  for part in parts {
+    total = total + value_part_length(part)
+  }
+  total
 }
 
 ///|
@@ -466,12 +599,12 @@ fn collect_parts(
       Ref(label) =>
         match table.labels.get(label) {
           Some(path) => acc.set(path, true)
-          None => raise UnknownLabel(label~)
+          None => if !table.lenient { raise UnknownLabel(label~) }
         }
       PathRef(inner) =>
         match resolve_reference_path(table, inner) {
           Some(path) => acc.set(path, true)
-          None => raise UnknownPath(path=inner)
+          None => if !table.lenient { raise UnknownPath(path=inner) }
         }
       // A bare reference keeps its target alive against `/omit-if-no-ref/`
       // even though it produces a path string rather than a phandle. dtc's
@@ -482,13 +615,13 @@ fn collect_parts(
           let inner = label[2:label.length() - 1].to_owned()
           match resolve_reference_path(table, inner) {
             Some(path) => acc.set(path, true)
-            None => raise UnknownPath(path=inner)
+            None => if !table.lenient { raise UnknownPath(path=inner) }
           }
         } else {
           let name = label[1:].to_owned()
           match table.labels.get(name) {
             Some(path) => acc.set(path, true)
-            None => raise UnknownLabel(label=name)
+            None => if !table.lenient { raise UnknownLabel(label=name) }
           }
         }
       Refs(inner) => collect_parts(inner, table, acc, aliases)
@@ -566,12 +699,12 @@ fn collect_order_value(
       Ref(label) =>
         match table.labels.get(label) {
           Some(path) => push_unique(order, path)
-          None => raise UnknownLabel(label~)
+          None => if !table.lenient { raise UnknownLabel(label~) }
         }
       PathRef(inner) =>
         match resolve_reference_path(table, inner) {
           Some(path) => push_unique(order, path)
-          None => raise UnknownPath(path=inner)
+          None => if !table.lenient { raise UnknownPath(path=inner) }
         }
       // A bare reference does *not* take part in phandle numbering. It becomes
       // a path string, and dtc's `fixup_phandle_references` walks only
@@ -679,12 +812,22 @@ fn rewrite_alias_parts(
       Ref(label) =>
         match table.labels.get(label) {
           Some(path) => out.push(Text(path))
-          None => raise UnknownLabel(label~)
+          None =>
+            if table.lenient {
+              out.push(part)
+            } else {
+              raise UnknownLabel(label~)
+            }
         }
       PathRef(inner) =>
         match resolve_reference_path(table, inner) {
           Some(path) => out.push(Text(path))
-          None => raise UnknownPath(path=inner)
+          None =>
+            if table.lenient {
+              out.push(part)
+            } else {
+              raise UnknownPath(path=inner)
+            }
         }
       // Already a path string by construction, so the alias and non-alias
       // rewrites agree on it and this case only needs to resolve the label.
@@ -693,13 +836,23 @@ fn rewrite_alias_parts(
           let inner = label[2:label.length() - 1].to_owned()
           match resolve_reference_path(table, inner) {
             Some(path) => out.push(Text(path))
-            None => raise UnknownPath(path=inner)
+            None =>
+              if table.lenient {
+                out.push(part)
+              } else {
+                raise UnknownPath(path=inner)
+              }
           }
         } else {
           let name = label[1:].to_owned()
           match table.labels.get(name) {
             Some(path) => out.push(Text(path))
-            None => raise UnknownLabel(label=name)
+            None =>
+              if table.lenient {
+                out.push(part)
+              } else {
+                raise UnknownLabel(label=name)
+              }
           }
         }
       Refs(inner) => {
@@ -729,18 +882,38 @@ fn rewrite_parts(
           Some(path) =>
             match assigned.get(path) {
               Some(v) => out.push(Cells([v.reinterpret_as_int().to_uint64()]))
-              None => raise UnknownLabel(label~)
+              None =>
+                if table.lenient {
+                  out.push(part)
+                } else {
+                  raise UnknownLabel(label~)
+                }
             }
-          None => raise UnknownLabel(label~)
+          None =>
+            if table.lenient {
+              out.push(part)
+            } else {
+              raise UnknownLabel(label~)
+            }
         }
       PathRef(inner) =>
         match resolve_reference_path(table, inner) {
           Some(path) =>
             match assigned.get(path) {
               Some(v) => out.push(Cells([v.reinterpret_as_int().to_uint64()]))
-              None => raise UnknownPath(path=inner)
+              None =>
+                if table.lenient {
+                  out.push(part)
+                } else {
+                  raise UnknownPath(path=inner)
+                }
             }
-          None => raise UnknownPath(path=inner)
+          None =>
+            if table.lenient {
+              out.push(part)
+            } else {
+              raise UnknownPath(path=inner)
+            }
         }
       // A bare `&label` outside `<...>` is a path string, so it resolves to the
       // target's full path with its NUL, exactly like a string literal. This is
@@ -751,13 +924,23 @@ fn rewrite_parts(
           let inner = label[2:label.length() - 1].to_owned()
           match resolve_reference_path(table, inner) {
             Some(path) => out.push(Text(path))
-            None => raise UnknownPath(path=inner)
+            None =>
+              if table.lenient {
+                out.push(part)
+              } else {
+                raise UnknownPath(path=inner)
+              }
           }
         } else {
           let name = label[1:].to_owned()
           match table.labels.get(name) {
             Some(path) => out.push(Text(path))
-            None => raise UnknownLabel(label=name)
+            None =>
+              if table.lenient {
+                out.push(part)
+              } else {
+                raise UnknownLabel(label=name)
+              }
           }
         }
       Refs(inner) => {

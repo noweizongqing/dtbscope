@@ -130,6 +130,13 @@ pub(all) struct SourceFile {
   /// Top-level patches from a plugin source, in order. A non-plugin file has
   /// none, and a plugin normally has no root node either.
   fragments : Array[Fragment]
+  /// Where a plugin referred to a node it also declared, as
+  /// `(node path, property, byte offset)`.
+  ///
+  /// Filled in by `resolve_plugin`; empty everywhere else. These become the
+  /// offsets in `/__local_fixups__`, which the loader reads to relocate a cell
+  /// whose number is only final once the overlay's own nodes are placed.
+  locals : Array[(String, String, Int32)]
 }
 
 ///|
@@ -535,7 +542,7 @@ fn parse_with(parser : Parser) -> SourceFile raise ParseError {
   // if the first of the two was not removed by a `/delete-node/` marker in
   // between. Checking while reading the body would reject sources dtc accepts.
   check_duplicate_children(patched)
-  { root: patched, memreserves, is_plugin, fragments, }
+  { root: patched, memreserves, is_plugin, fragments, locals: [], }
 }
 
 ///|

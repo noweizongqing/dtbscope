@@ -48,6 +48,8 @@ pub fn parse_tree(Bytes) -> Tree raise DtbError
 
 pub fn query_path(Tree, String) -> String raise QueryError
 
+pub fn resolve_plugin(SourceFile) -> SourceFile raise ResolveError
+
 pub fn resolve_references(SourceFile) -> SourceFile raise ResolveError
 
 // Errors
@@ -236,6 +238,8 @@ pub(all) struct LabelTable {
   labels : Map[String, String]
   explicit : Map[String, UInt32]
   paths : Map[String, Bool]
+  lenient : Bool
+  locals : Array[(String, String, Int32)]
 }
 
 pub(all) struct Lexer {
@@ -311,6 +315,7 @@ pub(all) struct SourceFile {
   memreserves : Array[(UInt64, UInt64)]
   is_plugin : Bool
   fragments : Array[Fragment]
+  locals : Array[(String, String, Int32)]
 }
 
 pub(all) struct SourceNode {

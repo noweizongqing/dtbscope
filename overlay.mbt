@@ -112,14 +112,16 @@ pub fn build_overlay(file : SourceFile) -> SourceFile raise OverlayError {
     file.root
   }
   // Resolution runs first for everything the plugin can resolve on its own.
-  // An unknown label is not a failure here: those are exactly the references
-  // the base tree is expected to supply, and they become fixups below.
+  // What it cannot resolve is not a failure here: those are exactly the
+  // references the base tree is expected to supply, and they become fixups
+  // below. `resolve_plugin` leaves them in place instead of raising.
   let staged = ({ ..file, root: base_root, } : SourceFile)
-  let resolved = resolve_references(staged) catch {
-    UnknownLabel(_) => staged
-    e => raise Resolve(inner=e)
-  }
+  let resolved = resolve_plugin(staged) catch { e => raise Resolve(inner=e) }
   let fixups : Array[(String, String)] = []
+  // The offsets in `__local_fixups__` come from the resolved tree: a reference
+  // the plugin resolved against itself still has to be relocated once the
+  // overlay's own nodes are placed, and resolution is where that is known.
+  let locals = resolved.locals
   let root = collect_plugin_fixups(resolved.root, "/", fixups)
   // The node is only written when there is something to put in it. A plugin
   // whose every fragment uses `target-path` needs no fixups at all, and dtc
@@ -129,7 +131,113 @@ pub fn build_overlay(file : SourceFile) -> SourceFile raise OverlayError {
   if fixups.length() > 0 {
     children.push(build_fixup_node(fixups))
   }
+  // `__local_fixups__` is only written when a reference was resolved against
+  // the plugin's own tree. dtc's `any_local_fixup_tree` makes the same test, so
+  // a plugin that only names base-tree labels gets no such node.
+  if locals.length() > 0 {
+    children.push(build_local_fixup_node(locals))
+  }
   { ..resolved, root: { ..root, children, }, }
+}
+
+///|
+/// Builds `/__local_fixups__`: a shadow of the overlay tree where each property
+/// holds the byte offsets of the references the plugin resolved itself.
+///
+/// The shape matters as much as the offsets. The node mirrors the path from the
+/// root down to the property, so the loader can walk it alongside the tree it
+/// is patching: a reference in `/fragment@0/__overlay__/s/q` appears as
+/// `/__local_fixups__/fragment@0/__overlay__/s/q = <0x00>`. One property holds
+/// one offset per reference, in the order they appear, with repeats dropped —
+/// dtc's `append_unique_u32_to_property`.
+fn build_local_fixup_node(
+  locals : Array[(String, String, Int32)],
+) -> SourceNode {
+  let root : SourceNode = {
+    name: "__local_fixups__",
+    labels: [],
+    properties: [],
+    children: [],
+    deletes: [],
+    is_delete: false,
+    omit_if_no_ref: false,
+  }
+  let mut current = root
+  for (path, property, offset) in locals {
+    current = insert_local_fixup(current, split_path(path), 0, property, offset)
+  }
+  current
+}
+
+///|
+/// Adds one offset to the shadow tree, creating the nodes on the way down.
+fn insert_local_fixup(
+  node : SourceNode,
+  segments : Array[String],
+  at : Int32,
+  property : String,
+  offset : Int32,
+) -> SourceNode {
+  if at >= segments.length() {
+    let value = offset.to_uint64()
+    let properties : Array[SourceProperty] = []
+    let mut found = false
+    for prop in node.properties {
+      if prop.name == property {
+        found = true
+        // The offsets are byte positions, so two references to the same node
+        // are two entries rather than one repeated value. dtc appends each
+        // marker it finds; `<&x &y &x>` comes out as `0x00 0x04 0x08`.
+        let cells : Array[UInt64] = []
+        match prop.value.parts[0] {
+          Cells(existing) =>
+            for c in existing {
+              cells.push(c)
+            }
+          _ => ()
+        }
+        cells.push(value)
+        properties.push({ ..prop, value: Value::{ parts: [Cells(cells)], }, })
+      } else {
+        properties.push(prop)
+      }
+    }
+    if !found {
+      properties.push({
+        name: property,
+        value: Value::{ parts: [Cells([value])], },
+        span: Span::{ line: 0, column: 0, },
+        is_delete: false,
+      })
+    }
+    return { ..node, properties, }
+  }
+  let name = segments[at]
+  let children : Array[SourceNode] = []
+  let mut found = false
+  for child in node.children {
+    if child.name == name {
+      found = true
+      children.push(
+        insert_local_fixup(child, segments, at + 1, property, offset),
+      )
+    } else {
+      children.push(child)
+    }
+  }
+  if !found {
+    let fresh : SourceNode = {
+      name,
+      labels: [],
+      properties: [],
+      children: [],
+      deletes: [],
+      is_delete: false,
+      omit_if_no_ref: false,
+    }
+    children.push(insert_local_fixup(fresh, segments, at + 1, property, offset))
+  }
+  { ..node, children, }
 }
 
 ///|
@@ -190,9 +298,9 @@ fn collect_plugin_fixups(
           fixups.push((label, fixup_location(path, prop.name, byte_offset)))
           byte_offset = byte_offset + 4
         }
+        // A path reference names a node the overlay itself contains, so it is
+        // not something the base tree supplies.
         PathRef(_) => {
-          // A path reference names a node the overlay itself contains, so it
-          // is not something the base tree supplies.
           parts.push(part)
           byte_offset = byte_offset + 4
         }

@@ -354,3 +354,144 @@ test "overlay: a repeated label keeps both locations" {
     }
   }
 }
+
+///|
+/// A plugin that refers to a node it declares itself writes
+/// `/__local_fixups__`.
+///
+/// The reference resolves inside the plugin, so it becomes a real phandle — but
+/// the loader still has to relocate that cell once the overlay's nodes are
+/// placed, and this node is what tells it where. A plugin with no internal
+/// reference gets no such node, which is dtc's `any_local_fixup_tree` test.
+test "overlay: a plugin with an internal reference writes local fixups" {
+  let file = parse_source(
+    (
+      #|/dts-v1/;
+      #|/plugin/;
+      #|&base { q = <&xx>; l: l { xx: xx { }; }; };
+    ),
+  )
+  let built = build_overlay(file)
+  let mut found = false
+  for child in built.root.children {
+    if child.name == "__local_fixups__" {
+      found = true
+      // The shadow mirrors the path to the property: the reference sits in
+      // `/fragment@0/__overlay__`, so the offset is recorded there.
+      let mut inner = false
+      for frag in child.children {
+        if frag.name == "fragment@0" {
+          for over in frag.children {
+            if over.name == "__overlay__" {
+              for prop in over.properties {
+                if prop.name == "q" {
+                  inner = true
+                  match prop.value.parts[0] {
+                    Cells(cells) => inspect(cells[0], content="0")
+                    _ => inspect("not cells", content="cells")
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      inspect(inner, content="true")
+    }
+  }
+  inspect(found, content="true")
+}
+
+///|
+/// A plugin that only names base-tree labels writes no `/__local_fixups__`.
+test "overlay: no local fixups without an internal reference" {
+  let file = parse_source(
+    (
+      #|/dts-v1/;
+      #|/plugin/;
+      #|&base { q = <&zz>; };
+    ),
+  )
+  let built = build_overlay(file)
+  let mut found = false
+  for child in built.root.children {
+    if child.name == "__local_fixups__" {
+      found = true
+    }
+  }
+  inspect(found, content="false")
+}
+
+///|
+/// Internal references in one property record one offset each, in order.
+///
+/// The offsets are byte positions, so two references to the same node are two
+/// entries: `<&x &y &x>` is `0x00 0x04 0x08`, which is what dtc writes.
+test "overlay: local fixup offsets follow the reference order" {
+  let file = parse_source(
+    (
+      #|/dts-v1/;
+      #|/plugin/;
+      #|&base { q = <&x &y &x>; x: x { }; y: y { }; };
+    ),
+  )
+  let built = build_overlay(file)
+  for child in built.root.children {
+    if child.name != "__local_fixups__" {
+      continue
+    }
+    for frag in child.children {
+      for over in frag.children {
+        for prop in over.properties {
+          if prop.name == "q" {
+            match prop.value.parts[0] {
+              Cells(cells) => {
+                inspect(cells.length(), content="3")
+                inspect(cells[0], content="0")
+                inspect(cells[1], content="4")
+                inspect(cells[2], content="8")
+              }
+              _ => inspect("not cells", content="cells")
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+/// A local reference under a nested node mirrors the nesting.
+test "overlay: local fixups mirror the node nesting" {
+  let file = parse_source(
+    (
+      #|/dts-v1/;
+      #|/plugin/;
+      #|&top { s { q = <&a>; }; a: a { }; };
+    ),
+  )
+  let built = build_overlay(file)
+  for child in built.root.children {
+    if child.name != "__local_fixups__" {
+      continue
+    }
+    for frag in child.children {
+      for over in frag.children {
+        if over.name != "__overlay__" {
+          continue
+        }
+        let mut seen = false
+        for inner in over.children {
+          if inner.name == "s" {
+            for prop in inner.properties {
+              if prop.name == "q" {
+                seen = true
+              }
+            }
+          }
+        }
+        inspect(seen, content="true")
+      }
+    }
+  }
+}
