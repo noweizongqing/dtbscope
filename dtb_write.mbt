@@ -382,49 +382,44 @@ pub fn encode_blob(file : SourceFile) -> Bytes raise DtbError {
 ///|
 /// The physical id of the boot CPU, which goes in the header.
 ///
-/// dtc takes this from the `reg` of the first node under `/cpus`, so a board
-/// whose only CPU is `cpu@100` gets 256 rather than 0. Writing zero would tell
-/// a kernel to start on a CPU the tree does not name, which is why this is
-/// derived rather than left blank.
+/// This is dtc's `guess_boot_cpuid`, and it is narrower than it looks. The
+/// whole rule is: find `/cpus`, take its first child, and read that child's
+/// `reg` only if the property is exactly four bytes long. Anything else is 0.
 ///
-/// `reg` here is the node's own `reg`, whose first cell is the hardware id;
-/// a `/cpus` node with no children, or with a child carrying no readable
-/// `reg`, yields 0, which is what dtc writes when it has nothing to go on.
-///
-/// The first child whose name starts with `cpu` decides it, and the first such
-/// child that carries no `reg` makes the whole value 0 rather than falling
-/// through to the next one. That is what dtc does — `cpu-map` matches the
-/// prefix, has no `reg`, and so a tree with a topology node in front of its
-/// CPUs gets 0 — and it is why this is a prefix test rather than a
-/// `device_type` lookup: a board's `cpu@100` with no `device_type` still
-/// decides the value.
+/// In particular the child's name does not matter. An earlier version
+/// required a `cpu` prefix and skipped children that lacked it, which reported
+/// a different id from dtc on a tree whose `cpus` node led with `core0` or
+/// with a topology node. It also accepted a `reg` of any length and used its
+/// first four bytes, where dtc wants the length to be exactly one cell — an
+/// 8-byte `reg` is a 64-bit CPU node and dtc answers 0 rather than the low
+/// half.
 fn boot_cpuid(file : SourceFile) -> UInt32 {
   for node in file.root.children {
-    if node.name == "cpus" {
-      for cpu in node.children {
-        if cpu.is_delete || !cpu.name.has_prefix("cpu") {
-          continue
-        }
-        // The first match decides, whether or not it has a usable `reg`. A
-        // `cpu-map` in front of the CPUs matches the prefix and has no `reg`,
-        // so dtc writes 0 there — falling through to the next child would
-        // report a CPU id the tree does not actually nominate.
-        for prop in cpu.properties {
-          if prop.name == "reg" {
-            let bytes = encode_value_quiet(prop.value.parts)
-            if bytes.length() >= 4 {
-              return (bytes.at(0).to_int().reinterpret_as_uint() << 24) |
-                (bytes.at(1).to_int().reinterpret_as_uint() << 16) |
-                (bytes.at(2).to_int().reinterpret_as_uint() << 8) |
-                bytes.at(3).to_int().reinterpret_as_uint()
-            }
-            return 0U
-          }
-        }
-        return 0U
-      }
+    if node.name != "cpus" {
+      continue
+    }
+    // Only the first child is consulted, deleted or not. dtc reads
+    // `cpus->children` without filtering, so a removed first child still ends
+    // the search with 0.
+    if node.children.length() == 0 {
       return 0U
     }
+    let first = node.children[0]
+    for prop in first.properties {
+      if prop.name == "reg" {
+        let bytes = encode_value_quiet(prop.value.parts)
+        // Exactly one cell. A wider `reg` is not a boot cpuid dtc can read,
+        // and it answers 0 rather than truncating.
+        if bytes.length() != 4 {
+          return 0U
+        }
+        return (bytes.at(0).to_int().reinterpret_as_uint() << 24) |
+          (bytes.at(1).to_int().reinterpret_as_uint() << 16) |
+          (bytes.at(2).to_int().reinterpret_as_uint() << 8) |
+          bytes.at(3).to_int().reinterpret_as_uint()
+      }
+    }
+    return 0U
   }
   0U
 }

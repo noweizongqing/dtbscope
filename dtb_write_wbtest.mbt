@@ -421,3 +421,32 @@ test "the first matching suffix wins" {
   // The tail of the first entry, not the second.
   inspect(short, content="\{first + 2}")
 }
+
+///|
+/// The boot CPU id is the first `/cpus` child's `reg`, and nothing else.
+///
+/// This is dtc's `guess_boot_cpuid`: take `/cpus`'s first child, read its
+/// `reg` only when the property is exactly four bytes, otherwise 0. The child
+/// name does not enter into it. An earlier version wanted a `cpu` prefix and
+/// skipped children without it, and accepted a `reg` of any width; both gave a
+/// different header from dtc on trees that are legal.
+test "boot_cpuid matches dtc's rule" {
+  let cases : Array[(String, UInt32)] = [
+    ("/ { cpus { aaa { reg = <0x11>; }; }; };", 0x11U),
+    ("/ { cpus { core0 { reg = <0x7>; }; cpu@9 { reg = <0x9>; }; }; };", 0x7U),
+    ("/ { cpus { cpu@4 { reg = <0x4>; }; }; };", 0x4U),
+    // A `reg` wider than one cell is not a boot cpuid dtc can read.
+    ("/ { cpus { cpu@1 { reg = <0x5 0x6>; }; }; };", 0U),
+    ("/ { cpus { cpu@1 { reg = <0x1 0x2 0x3>; }; }; };", 0U),
+    ("/ { cpus { cpu@0 { }; }; };", 0U),
+    ("/ { cpus { }; };", 0U),
+    ("/ { a = <1>; };", 0U),
+  ]
+  for (source, want) in cases {
+    let blob = encode_blob(
+      resolve_references(parse_source("/dts-v1/; " + source)),
+    )
+    let h = parse_header(blob)
+    inspect(h.boot_cpuid_phys, content="\{want}")
+  }
+}
