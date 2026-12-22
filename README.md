@@ -27,7 +27,7 @@ source.
 
 | Capability | Status |
 |---|---|
-| 40-byte blob header, version 17 (version 16 read too) | done |
+| Blob header: version 17, and version 16 read (earlier layouts refused) | done |
 | Block tiling and alignment validation | done |
 | Bounds-checked primitive reads | done |
 | Struct block walk (nodes, properties) | done |
