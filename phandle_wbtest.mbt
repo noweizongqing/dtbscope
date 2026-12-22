@@ -180,3 +180,74 @@ test "resolved tree round-trips" {
   inspect(parent.value.length(), content="4")
   inspect(parent.value.at(3).to_int(), content="1")
 }
+
+///|
+/// An explicit phandle does not collide with an assigned one.
+///
+/// dtc keeps a counter and advances it past every number already in the tree
+/// before using it, so a node holding 100 leaves the others at 1, 2, 3. The
+/// counter here started at 1 and ignored what was already taken, so a node
+/// with an explicit 1 and the next auto-numbered one both came out as 1, and a
+/// reference to either resolved to whichever the reader found last.
+test "phandle: an explicit value does not collide" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  x = <&a &b>;
+      #|  a: a { phandle = <1>; };
+      #|  b: b { };
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  let mut a = 0U
+  let mut b = 0U
+  for c in tree.root.children {
+    for p in c.properties {
+      if p.name == "phandle" {
+        let v = (p.value.at(0).to_int().reinterpret_as_uint() << 24) |
+          (p.value.at(1).to_int().reinterpret_as_uint() << 16) |
+          (p.value.at(2).to_int().reinterpret_as_uint() << 8) |
+          p.value.at(3).to_int().reinterpret_as_uint()
+        if c.name == "a" {
+          a = v
+        } else {
+          b = v
+        }
+      }
+    }
+  }
+  inspect(a, content="1")
+  inspect(b, content="2")
+}
+
+///|
+/// A high explicit value leaves a hole rather than pushing the counter up.
+///
+/// The counter fills the lowest free number, so an explicit 100 does not make
+/// the next node 101 — it makes it 1, which is what dtc produces.
+test "phandle: a high explicit value leaves a hole" {
+  let blob = compile(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  x = <&a &b>;
+      #|  a: a { phandle = <100>; };
+      #|  b: b { };
+      #|};
+    ),
+  )
+  let tree = parse_tree(blob)
+  for c in tree.root.children {
+    for p in c.properties {
+      if p.name == "phandle" && c.name == "b" {
+        let v = (p.value.at(0).to_int().reinterpret_as_uint() << 24) |
+          (p.value.at(1).to_int().reinterpret_as_uint() << 16) |
+          (p.value.at(2).to_int().reinterpret_as_uint() << 8) |
+          p.value.at(3).to_int().reinterpret_as_uint()
+        inspect(v, content="1")
+      }
+    }
+  }
+}

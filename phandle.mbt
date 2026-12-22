@@ -184,6 +184,20 @@ pub fn export_symbols(file : SourceFile) -> SourceFile raise ResolveError {
 }
 
 ///|
+/// Whether any node has been given this phandle already.
+///
+/// The set is small — a board has tens of phandles — so a linear scan over the
+/// map is cheaper than keeping a second boolean set in step with it.
+fn any_assigned(assigned : Map[String, UInt32], value : UInt32) -> Bool {
+  for (_, v) in assigned {
+    if v == value {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// Resolution, with or without the `/__symbols__` export.
 ///
 /// One function rather than two passes over the result, because the numbering
@@ -207,11 +221,24 @@ fn resolve_with(
     // The labelled nodes nothing referred to, in tree order.
     collect_labelled_paths(file.root, ROOT_PATH, order)
   }
+  // An explicit `phandle` keeps its value, and an assigned one takes the lowest
+  // number no node holds yet.
+  //
+  // dtc's `get_node_phandle` keeps a counter and, before using it, advances
+  // past every number already in the tree: `while
+  // (get_node_by_phandle(root, phandle)) phandle++`. So the sequence is 1, 2, 3
+  // with holes filled — a node holding 100 does not push the others to 101.
+  // Starting the counter at 1 without that test handed a second node the
+  // number an explicit one had claimed, and the blob held two nodes with the
+  // same phandle, so a reference to it resolved to whichever came last.
   let mut next = 1U
   for path in order {
     match assigned.get(path) {
       Some(_) => ()
       None => {
+        while any_assigned(assigned, next) {
+          next = next + 1U
+        }
         assigned.set(path, next)
         next = next + 1U
       }
