@@ -91,9 +91,10 @@ file is not. The stronger test is the kernel tree: each `.dts` under
 `arch/arm64/boot/dts` is run through `cpp`, then through both compilers, and the
 two blobs are compared byte for byte.
 
-1 489 of the 1 666 board files compile through `cpp` and `dtc` at all — the rest
-need headers outside what a partial checkout has, or are configuration stubs.
-**All 1 489 produce a blob identical to dtc's.** The first run passed 49; every
+All **2 737** board files under `arch/arm64/boot/dts` (1 117) and
+`arch/arm/boot/dts` (1 620) that `cpp` and `dtc` can build produce a blob
+identical to dtc's; one file on arm includes a header from `arch/riscv`,
+which the partial checkout does not carry. The first run passed 49; every
 other failure was a construct the kernel uses and this library did not accept:
 
 | Construct | What went wrong |
@@ -111,6 +112,9 @@ other failure was a construct the kernel uses and this library did not accept:
 | `/delete-property/` in one body | removed in a plain body, where dtc ignores it |
 | `4g-lte-pwren` | the scanner read the leading digits as a number |
 | `name = "rfkill"` | kept in the blob where dtc omits it |
+| `/bits/ 8 <(-13)>` | an expression inside a `/bits/` array was not parsed |
+| `/bits/ 64 <(-2)>` | the mask went through a 32-bit `Int` and lost the high half |
+| `&{label/path} { }` | a braced self-patch target was taken literally |
 
 The last one is worth naming because it is invisible in the output: `cache-size`
 can be served by the tail of `i-cache-size`, and not doing so produces a blob
@@ -122,11 +126,11 @@ round-trip through `dtc -O dts`.
 
 | Part | Lines |
 |---|---|
-| Library | 7 765 |
-| Tests (`*_wbtest.mbt`) | 3 765 |
-| CLI and browser entry points | 497 |
+| Library | 9 155 |
+| Tests (`*_wbtest.mbt`) | 5 635 |
+| CLI and browser entry points | 607 |
 
-148 tests. `moon check --deny-warn` and `moon fmt --check` are clean.
+224 tests. `moon check --deny-warn` and `moon fmt --check` are clean.
 
 ## Performance
 
@@ -248,12 +252,18 @@ The rules are `duplicate_node_names`, `duplicate_property_names`,
 `node_name_vs_property_name`, `unit_address_vs_reg`, `unit_address_format`,
 `unique_unit_address`, `reg_format`, `ranges_format`, `avoid_default_addr_size`,
 `avoid_unnecessary_addr_size`, `simple_bus_reg`, `explicit_phandles` and
-`phandle_references`.
+`alias_paths`.
 
-What is *not* reported, deliberately: a `0xffffffff` cell. dtc's
-`phandle_references` error is raised while resolving a source label; in a blob
-the marker is indistinguishable from the literal number, and an overlay is full
-of them on purpose. Reporting it flags every `.dtbo` and no real defect.
+What is *not* reported, deliberately: a dangling phandle. dtc's
+`phandle_references` error is raised while resolving a source label, and a blob
+holds no marker for one — a reference is a cell like any other. A checker that
+guessed from property names would have to know every binding's phandle-shaped
+properties, and the two guesses that were tried (`clocks`'s every cell,
+`*-gpios` by suffix) reported specifier arguments and GPIO counts as broken
+references on ordinary board files. The real check is during resolution, where
+the reference still exists; a source with `interrupt-parent = <&nope>` fails
+there. Overlays are full of `0xffffffff` on purpose, and reporting it flags
+every `.dtbo` and no real defect.
 
 ## Querying one node
 
