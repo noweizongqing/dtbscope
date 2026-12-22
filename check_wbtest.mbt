@@ -436,17 +436,53 @@ test "check: overlay mode skips rules that need a complete tree" {
 }
 
 ///|
-/// A cell that names no node is an error in a phandle-bearing property.
-test "check: dangling phandle reference" {
+/// A dangling phandle is caught when the source is compiled, not when the blob
+/// is checked.
+///
+/// The blob carries a plain cell where a reference used to be, and nothing in
+/// it says whether `0x99` was a phandle or an address. dtc draws the same
+/// line: its `phandle_references` check runs over the markers a source parse
+/// leaves behind, so `dtc -I dtb -O dtb` on the same blob reports nothing.
+/// Resolution is where the reference still exists, so that is where the error
+/// belongs.
+test "check: a dangling phandle is rejected at resolution" {
+  let out = try {
+    let _ = encode_blob(
+      resolve_references(
+        parse_source(
+          (
+            #|/dts-v1/;
+            #|/ {
+            #|  interrupt-parent = <&nope>;
+            #|};
+          ),
+        ),
+      ),
+    )
+    "accepted"
+  } catch {
+    e => e.to_string()
+  }
+  inspect(out.contains("unknown label 'nope'"), content="true")
+}
+
+///|
+/// Checking a blob does not report references, because a blob has none.
+///
+/// This is the case that made the name-based heuristic unusable: `gpios =
+/// <120 0>` in a GPIO hog names no node because it is not a reference at all,
+/// and a checker reading only the bytes cannot tell the two apart. The kernel
+/// tree has dozens of these.
+test "check: a blob with plain cells reports no reference errors" {
   let report = checked(
     (
       #|/ {
       #|  interrupt-parent = <0x99>;
+      #|  hog { gpios = <120 0>; };
       #|};
     ),
   )
-  inspect(report.has_errors(), content="true")
-  inspect(report.findings[0].rule, content="phandle_references")
+  inspect(report.has_errors(), content="false")
 }
 
 ///|

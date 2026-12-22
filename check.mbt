@@ -146,9 +146,6 @@ pub fn check_tree(tree : Tree, is_overlay : Bool) -> Report {
     is_overlay,
   }
   check_node(ctx, tree.root, "/", None, None)
-  if !is_overlay {
-    check_dangling_references(ctx, tree.root, "/")
-  }
   check_alias_paths(ctx, tree.root, tree.root, "/")
   Report::{ findings: ctx.findings, }
 }
@@ -938,54 +935,6 @@ fn check_default_addr_size(
 }
 
 ///|
-/// `phandle_references`: a cell that looks like a phandle but matches no node.
-///
-/// Only properties whose name dtc treats as phandle-bearing are inspected,
-/// because every other cell in the tree is an address, a size or a flag that
-/// happens to be a number. The name list is dtc's, restricted to the ones that
-/// survive in a blob: the `*-handle` and `*-gpio` families it derives from the
-/// binding, plus the explicit ones.
-fn check_dangling_references(
-  ctx : CheckCtx,
-  node : Node,
-  path : String,
-) -> Unit {
-  for p in node.properties {
-    if p.value.length() % 4 != 0 || p.value.length() == 0 {
-      continue
-    }
-    let known = phandle_slots(p.name)
-    if known is None {
-      continue
-    }
-    let slots = known.unwrap()
-    let cells = read_cells(p.value)
-    for i in 0..<cells.length() {
-      if !slots.contains(i) {
-        continue
-      }
-      let v = cells[i]
-      // 0, 0xffffffff and 0xfffffffe are the sentinels dtc and the kernel
-      // accept in a phandle slot: "none", "unresolved", "empty".
-      if v == 0U || v == 0xFFFF_FFFFU || v == 0xFFFF_FFFEU {
-        continue
-      }
-      if !ctx.nodes_by_phandle.contains(v) {
-        ctx.report(
-          "phandle_references",
-          Error,
-          path,
-          "\{p.name}[\{i}]: reference to non-existent phandle \{hex32(v)}",
-        )
-      }
-    }
-  }
-  for c in node.children {
-    check_dangling_references(ctx, c, child_path(path, c.name))
-  }
-}
-
-///|
 /// `alias_paths`: every property under `/aliases` names a node that exists,
 /// and its name uses only lowercase letters, digits and `-`.
 ///
@@ -1143,53 +1092,6 @@ fn sub_path_exists(root : Node, path : String) -> Bool {
       }
     None => false
   }
-}
-
-///|
-/// Which cell indices of a property named `name` are phandle slots.
-///
-/// `None` means the property is not one dtc links at all. The returned indices
-/// are the slots that hold a phandle; for `interrupts-extended` and
-/// `<name>-gpio` the following cells are specifier arguments, so only the
-/// first of each group is a reference, and the groups are understood only well
-/// enough to find their starts.
-fn phandle_slots(name : String) -> Array[Int32]? {
-  let single : Array[Int32] = [0]
-  if name == "interrupt-parent" ||
-    name == "remote-endpoint" ||
-    name == "phandle" ||
-    name == "linux,phandle" ||
-    name == "next-level-cache" ||
-    name == "iommu-parent" ||
-    name == "clocks" ||
-    name == "clock-parent" {
-    // `clocks` is a list of phandles with no specifier cells only when the
-    // clock provider says so; two entries in a row is by far the common case
-    // in a board file, so every cell is treated as a slot.
-    if name == "clocks" {
-      let all : Array[Int32] = []
-      // Up to 16 clocks is more than any real node has; the array is grown on
-      // demand rather than sized from the value so the signature stays simple.
-      for i in 0..<16 {
-        all.push(i)
-      }
-      return Some(all)
-    }
-    return Some(single)
-  }
-  if name.has_suffix("-gpio") || name.has_suffix("-gpios") {
-    // Every other cell is a phandle: a group is a phandle plus #gpio-cells.
-    // The width is not knowable from the blob, so only the first cell is
-    // required to resolve and the rest are left alone. That under-reports
-    // rather than reporting a specifier argument as a broken reference.
-    return Some(single)
-  }
-  if name == "interrupts-extended" ||
-    name == "gpio-ranges" ||
-    name == "dma-ranges" {
-    return Some(single)
-  }
-  None
 }
 
 ///|

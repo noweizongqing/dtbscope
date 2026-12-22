@@ -314,7 +314,26 @@ fn main {
         } else {
           @lib.resolve_references(file)
         }
-        @lib.encode_blob(resolved)
+        let blob = @lib.encode_blob(resolved)
+        // dtc runs its checks before writing anything and aborts on an error,
+        // so a source with a bad node name or a duplicate property produces no
+        // output at all. Encoding first and checking after would have written
+        // a blob dtc refuses to make, and the exit code would have said the
+        // compile succeeded.
+        let found = @lib.check_tree(@lib.parse_tree(blob), false)
+        if found.has_errors() {
+          // Only the errors are reported. A board tree carries warnings on
+          // purpose — two nodes sharing a unit address under different buses is
+          // ordinary — and printing them here would put ddcci noise on every
+          // successful compile.
+          for finding in found.findings {
+            if finding.severity is Error {
+              report(input + ": " + finding.to_string())
+            }
+          }
+          @env.exit(1)
+        }
+        blob
       } catch {
         e => {
           // The message has to say what went wrong; a generic "failed" here
