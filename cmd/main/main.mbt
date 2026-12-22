@@ -443,7 +443,7 @@ fn usage() -> String {
     #|  -q, --query     print one node's properties, by path or label-free path
     #|  -o, --output    write the compiled blob to a path
     #|      --plugin    compile a /plugin/ source into a .dtbo
-    #|  -b, --base      apply this overlay to the given base blob
+    #|  -b, --base      the input is an overlay; merge it into this base blob
     #|  -h, --help      print this message
     #|  -V, --version   print the version
   )
