@@ -70,16 +70,17 @@ pub fn build_overlay(file : SourceFile) -> SourceFile raise OverlayError {
   if !file.is_plugin {
     raise BadFixup(detail="source is not marked /plugin/")
   }
-  // Each `&label { ... }` patch becomes a `fragment@N` node holding a `target`
-  // reference and an `__overlay__` subtree. dtc numbers the fragments in
-  // source order starting at 0, and the fixups refer back to those names.
+  // Each `&target { ... }` patch becomes a `fragment@N` node holding a `target`
+  // or `target-path` property and an `__overlay__` subtree. dtc numbers the
+  // fragments in source order starting at 0, and the fixups refer back to those
+  // names.
   let fragments : Array[SourceNode] = []
   let mut index = 0
   for fragment in file.fragments {
     let name = "fragment@\{index}"
     let target_prop : SourceProperty = {
-      name: "target",
-      value: Value::{ parts: [fragment.target], },
+      name: target_property_name(fragment.target),
+      value: target_property_value(fragment.target),
       span: fragment.span,
       is_delete: false,
     }
@@ -120,10 +121,49 @@ pub fn build_overlay(file : SourceFile) -> SourceFile raise OverlayError {
   }
   let fixups : Array[(String, String)] = []
   let root = collect_plugin_fixups(resolved.root, "/", fixups)
-  let fixup_node = build_fixup_node(fixups)
+  // The node is only written when there is something to put in it. A plugin
+  // whose every fragment uses `target-path` needs no fixups at all, and dtc
+  // leaves the node out entirely rather than emitting it empty — an empty
+  // `__fixups__` is a different blob for the same source.
   let children = root.children.copy()
-  children.push(fixup_node)
+  if fixups.length() > 0 {
+    children.push(build_fixup_node(fixups))
+  }
   { ..resolved, root: { ..root, children, }, }
+}
+
+///|
+/// The property a fragment names its target with.
+///
+/// dtc has two forms and picks by how the target was written. `&label` becomes
+/// `target`, a phandle cell that `__fixups__` cannot fill until the overlay is
+/// applied; `&{/path}` becomes `target-path`, a plain string, because a path
+/// needs no fixup and the loader can follow it directly.
+///
+/// A `PathRef` covers both `&{/a/b}` and `&{label/a/b}`, and dtc treats them
+/// alike: each resolves to a path, so each is a `target-path`. Only `Ref` — a
+/// bare label — is left for the fixups.
+fn target_property_name(target : ValuePart) -> String {
+  match target {
+    Ref(_) => "target"
+    _ => "target-path"
+  }
+}
+
+///|
+/// The value a fragment's target property carries.
+///
+/// A `PathRef` becomes its path as a string here rather than during reference
+/// resolution: resolution turns every `PathRef` into a phandle cell, which is
+/// right for `link = <&{/x}>` inside a value and wrong for `target-path`,
+/// whose reader expects text. Converting at construction keeps the resolved
+/// tree free of the distinction.
+fn target_property_value(target : ValuePart) -> Value {
+  let part = match target {
+    PathRef(path) => Text(path)
+    other => other
+  }
+  Value::{ parts: [part], }
 }
 
 ///|

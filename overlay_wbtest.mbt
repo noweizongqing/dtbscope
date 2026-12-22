@@ -218,3 +218,78 @@ test "overlay properties are inserted ahead of the base's" {
   inspect(names[2], content="clock-frequency")
   inspect(names[3], content="compatible")
 }
+
+///|
+/// A patch written against a path emits `target-path`, not a phandle target.
+///
+/// dtc draws the line by how the target was spelled: `&label` needs a fixup and
+/// becomes `target`, while `&{/path}` is resolvable as text and becomes
+/// `target-path`. Emitting `target` for the path form produced a phandle the
+/// loader had no fixup to fill, so the overlay patched nothing.
+test "overlay: a path target becomes target-path" {
+  let src =
+    #|/dts-v1/;
+    #|/plugin/;
+    #|&{/soc/i2c@10} { clock = <100>; };
+  let file = parse_source(src)
+  let built = build_overlay(file)
+  let mut found = false
+  for child in built.root.children {
+    if child.name == "fragment@0" {
+      for prop in child.properties {
+        if prop.name == "target-path" {
+          found = true
+        }
+        inspect(prop.name == "target", content="false")
+      }
+    }
+  }
+  inspect(found, content="true")
+}
+
+///|
+/// A plugin that needs no fixups has no `__fixups__` node.
+///
+/// The node is only written when at least one label is unresolved. An empty one
+/// is a longer blob for the same source, and dtc does not produce it.
+test "overlay: no __fixups__ node when nothing is unresolved" {
+  let src =
+    #|/dts-v1/;
+    #|/plugin/;
+    #|&{/soc/i2c@10} { clock = <100>; };
+  let built = build_overlay(parse_source(src))
+  let mut has_fixups = false
+  for child in built.root.children {
+    if child.name == "__fixups__" {
+      has_fixups = true
+    }
+  }
+  inspect(has_fixups, content="false")
+}
+
+///|
+/// A label target still produces `target` and a fixup, so the two forms are
+/// told apart rather than both being changed.
+test "overlay: a label target still produces a fixup" {
+  let src =
+    #|/dts-v1/;
+    #|/plugin/;
+    #|&uart { status = "okay"; };
+  let built = build_overlay(parse_source(src))
+  let mut saw_target = false
+  let mut saw_fixups = false
+  for child in built.root.children {
+    if child.name == "fragment@0" {
+      for prop in child.properties {
+        if prop.name == "target" {
+          saw_target = true
+        }
+      }
+    }
+    if child.name == "__fixups__" {
+      saw_fixups = true
+    }
+  }
+  inspect(saw_target, content="true")
+  inspect(saw_fixups, content="true")
+}
