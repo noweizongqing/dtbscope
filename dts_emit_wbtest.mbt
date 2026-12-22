@@ -265,3 +265,61 @@ test "no symbols means no labels" {
   inspect(text.contains(": bus {"), content="false")
   inspect(text.contains("__symbols__"), content="false")
 }
+
+///|
+/// The control characters dtc writes as escapes still print as a string.
+///
+/// dtc's `isstring` counts `\a \b \t \n \v \f \r` as part of a string, so
+/// `"a\tb"` round-trips as a string. Treating only the printable ASCII range
+/// as string material printed the same value as `<0x61096200>`.
+test "emit: control characters stay a string" {
+  for
+    (src, want) in [
+      ("/dts-v1/; / { p = \"a\\tb\"; };", "p = \"a\\tb\";"),
+      ("/dts-v1/; / { p = \"a\\nb\"; };", "p = \"a\\nb\";"),
+      ("/dts-v1/; / { p = \"a\\rb\"; };", "p = \"a\\rb\";"),
+    ] {
+    let text = emit_source(parse_tree(encode_blob(parse_source(src))))
+    inspect(text.contains(want), content="true")
+  }
+}
+
+///|
+/// A value that is more NUL than not is a number, not a list of strings.
+///
+/// dtc's rule is `nnul <= len - nnul`; `[41 00 00 00]` has three NULs in four
+/// bytes and prints as `<0x41000000>`. Printing it as `"A", "", ""` is a
+/// different tree to anyone reading the output back.
+test "emit: a mostly-NUL value is not a string" {
+  let src = "/dts-v1/; / { p = [41 00 00 00]; };"
+  let text = emit_source(parse_tree(encode_blob(parse_source(src))))
+  inspect(text.contains("p = <0x41000000>;"), content="true")
+}
+
+///|
+/// A zero cell stays a cell rather than becoming empty strings.
+test "emit: a zero cell is not a string" {
+  let src = "/dts-v1/; / { p = <0>; };"
+  let text = emit_source(parse_tree(encode_blob(parse_source(src))))
+  inspect(text.contains("p = <0x00>;"), content="true")
+}
+
+///|
+/// Two strings whose bytes are mostly letters are still a string list.
+test "emit: a string list with an empty tail stays a string" {
+  let src = "/dts-v1/; / { p = \"ab\", \"\"; };"
+  let text = emit_source(parse_tree(encode_blob(parse_source(src))))
+  inspect(text.contains("p = \"ab\", \"\";"), content="true")
+}
+
+///|
+/// A byte above the printable range is not string material either.
+///
+/// dtc calls `isprint` on the raw byte in the "C" locale, so a value holding
+/// 0x01 is a number: `"a\x01b"` re-reads as `<0x61016200>`. Matching that
+/// exactly is what keeps the round trip stable.
+test "emit: a byte outside the printable range makes the value a cell" {
+  let src = "/dts-v1/; / { p = \"a\\x01b\"; };"
+  let text = emit_source(parse_tree(encode_blob(parse_source(src))))
+  inspect(text.contains("p = <0x61016200>;"), content="true")
+}

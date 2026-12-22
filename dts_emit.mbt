@@ -115,21 +115,50 @@ fn is_string(value : Bytes) -> Bool {
   if n == 0 || value.at(n - 1).to_int() != 0 {
     return false
   }
-  let mut printable_count = 0
+  // dtc's `isstring` counts a byte as part of a string if it is printable, NUL,
+  // or one of the seven C escapes it knows how to write back out. Leaving the
+  // escapes out printed `"a\tb"` as the cell `<0x61096200>`, because a tab is
+  // not printable and the value therefore looked like a number.
+  let mut nul_count = 0
   for i in 0..<n {
     let b = value.at(i).to_int()
-    let printable = b >= 0x20 && b <= 0x7E
-    if !printable && b != 0 {
+    let in_string = isprint(b) || b == 0 || is_c_escape(b)
+    if !in_string {
       return false
     }
-    if printable {
-      printable_count = printable_count + 1
+    if b == 0 {
+      nul_count = nul_count + 1
     }
   }
-  // `<0x00>` is four zero bytes and looks like a string of empty strings by
-  // the test above; requiring at least one printable character separates a
-  // real string from a zero cell.
-  printable_count > 0
+  // The last byte is a NUL, so a value that is more NUL than not reads as a
+  // number rather than a string of empty strings: `[41 00 00 00]` is
+  // `<0x41000000>`, not `"A", "", ""`. This is dtc's `nnul <= len - nnul`
+  // test, and it subsumes the "at least one printable byte" rule the zero cell
+  // needed, because four NULs is more NUL than not.
+  nul_count <= n - nul_count
+}
+
+///|
+/// Whether a byte is printable, matching C's `isprint` in the "C" locale.
+///
+/// The locale is the point: dtc calls `isprint` on the raw byte, and in the
+/// default locale that is exactly the ASCII range. Bytes above 0x7e are not
+/// printable, which is what makes a UTF-8 string print as hex rather than as
+/// characters.
+fn isprint(b : Int32) -> Bool {
+  b >= 0x20 && b <= 0x7E
+}
+
+///|
+/// The control characters dtc writes as a backslash escape.
+fn is_c_escape(b : Int32) -> Bool {
+  b == 0x07 ||
+  b == 0x08 ||
+  b == 0x09 ||
+  b == 0x0A ||
+  b == 0x0B ||
+  b == 0x0C ||
+  b == 0x0D
 }
 
 ///|
@@ -154,7 +183,23 @@ fn quote(value : Bytes) -> String {
           buf.write_string("\\\"")
         } else if c == 0x5C {
           buf.write_string("\\\\")
+        } else if c == 0x07 {
+          buf.write_string("\\a")
+        } else if c == 0x08 {
+          buf.write_string("\\b")
+        } else if c == 0x09 {
+          buf.write_string("\\t")
+        } else if c == 0x0A {
+          buf.write_string("\\n")
+        } else if c == 0x0B {
+          buf.write_string("\\v")
+        } else if c == 0x0C {
+          buf.write_string("\\f")
+        } else if c == 0x0D {
+          buf.write_string("\\r")
         } else {
+          // Every other byte is printable: `is_string` already rejected the
+          // value otherwise, so there is no third case to spell here.
           buf.write_char(c.unsafe_to_char())
         }
       }
