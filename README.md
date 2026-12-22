@@ -27,7 +27,7 @@ source.
 
 | Capability | Status |
 |---|---|
-| 40-byte blob header, version 17 | done |
+| 40-byte blob header, version 17 (version 16 read too) | done |
 | Block tiling and alignment validation | done |
 | Bounds-checked primitive reads | done |
 | Struct block walk (nodes, properties) | done |
@@ -126,11 +126,11 @@ round-trip through `dtc -O dts`.
 
 | Part | Lines |
 |---|---|
-| Library | 9 155 |
-| Tests (`*_wbtest.mbt`) | 5 635 |
+| Library | 9 187 |
+| Tests (`*_wbtest.mbt`) | 5 714 |
 | CLI and browser entry points | 607 |
 
-224 tests. `moon check --deny-warn` and `moon fmt --check` are clean.
+226 tests. `moon check --deny-warn` and `moon fmt --check` are clean.
 
 ## Performance
 
