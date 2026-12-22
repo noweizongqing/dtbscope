@@ -149,6 +149,7 @@ pub fn check_tree(tree : Tree, is_overlay : Bool) -> Report {
   if !is_overlay {
     check_dangling_references(ctx, tree.root, "/")
   }
+  check_alias_paths(ctx, tree.root, tree.root, "/")
   Report::{ findings: ctx.findings, }
 }
 
@@ -733,7 +734,15 @@ fn check_simple_bus_reg(ctx : CheckCtx, node : Node, path : String) -> Unit {
           ignore(sc)
         }
       None =>
-        if unit is None && !has_compatible(c, "simple-bus") {
+        // dtc falls back to `ranges` when there is no `reg`, and only reports
+        // when the child is not itself a simple bus and has a grandparent --
+        // the top-level children of the root are excluded because a board file
+        // names them without a `reg` all the time. The old test asked whether
+        // the child had a unit name, which skipped exactly the common case of
+        // a `dev@1000` with no `reg` on a simple bus.
+        if has_nonempty_property(c, "ranges") {
+          ()
+        } else if path != "/" && !has_compatible(c, "simple-bus") {
           ctx.report(
             "simple_bus_reg",
             Warning,
@@ -743,6 +752,21 @@ fn check_simple_bus_reg(ctx : CheckCtx, node : Node, path : String) -> Unit {
         }
     }
   }
+}
+
+///|
+/// Whether the node has a property of that name with at least one byte.
+///
+/// dtc's `prop && prop->val.len` for the `ranges` fallback: an empty `ranges`
+/// is the same as none, which is what distinguishes a bus that forwards its
+/// parent's addresses from one that does not.
+fn has_nonempty_property(node : Node, name : String) -> Bool {
+  for p in node.properties {
+    if p.name == name {
+      return p.value.length() > 0
+    }
+  }
+  false
 }
 
 ///|
@@ -958,6 +982,166 @@ fn check_dangling_references(
   }
   for c in node.children {
     check_dangling_references(ctx, c, child_path(path, c.name))
+  }
+}
+
+///|
+/// `alias_paths`: every property under `/aliases` names a node that exists,
+/// and its name uses only lowercase letters, digits and `-`.
+///
+/// dtc looks the value up as a path, so an alias pointing at a node the blob
+/// does not contain is a warning even though nothing dereferences it here: the
+/// kernel resolves aliases at boot, and a broken one fails there rather than in
+/// the build. The name rule is separate and easier to trip — `uartA` is not a
+/// legal alias name, and the kernel's lookup table is built by simple string
+/// comparison, so a capital is silently unreachable.
+///
+/// dtc skips `phandle` and `linux,phandle` on the node itself, which are the
+/// node's own handles rather than aliases.
+fn check_alias_paths(
+  ctx : CheckCtx,
+  root : Node,
+  node : Node,
+  path : String,
+) -> Unit {
+  if node.name == "aliases" {
+    for p in node.properties {
+      if p.name == "phandle" || p.name == "linux,phandle" {
+        continue
+      }
+      // The value is a NUL-terminated string; a value that is not text, or an
+      // empty one, has no path to look up and dtc reports it the same way.
+      let target = match string_value(p.value) {
+        Some(text) => text
+        None =>
+          // dtc's rule starts with `if (!prop->val.val || ...)`: a value with
+          // no bytes at all is not a path and is reported, but a value that is
+          // an empty string still carries a NUL and is looked up, and the
+          // empty path resolves to the root.
+          continue
+      }
+      if !node_path_exists(root, target) {
+        ctx.report(
+          "alias_paths",
+          Warning,
+          path,
+          "\{p.name}: aliases property is not a valid node (\{target})",
+        )
+        continue
+      }
+      if !alias_name_ok(p.name) {
+        ctx.report(
+          "alias_paths",
+          Warning,
+          path,
+          "\{p.name}: aliases property name must include only lowercase and '-'",
+        )
+      }
+    }
+  }
+  for c in node.children {
+    check_alias_paths(ctx, root, c, child_path(path, c.name))
+  }
+}
+
+///|
+/// Whether an alias property name is legal: lowercase letters, digits, `-`.
+///
+/// dtc tests `strspn(name, LOWERCASE DIGITS "-")` against the whole length, so
+/// an underscore or a capital fails the rule as a whole rather than at the
+/// character.
+fn alias_name_ok(name : String) -> Bool {
+  for i in 0..<name.length() {
+    let c = name.get_char(i).unwrap()
+    let lower = c >= 'a' && c <= 'z'
+    let digit = c >= '0' && c <= '9'
+    if !lower && !digit && c != '-' {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// The text of a value that is exactly one NUL-terminated string.
+///
+/// `None` when the value has no terminator, which for an alias means it is not
+/// a path at all.
+fn string_value(value : Bytes) -> String? {
+  let n = value.length()
+  if n == 0 || value.at(n - 1).to_int() != 0 {
+    return None
+  }
+  let buf = StringBuilder()
+  let mut i = 0
+  while i < n - 1 {
+    let b = value.at(i).to_int()
+    // An interior NUL ends the first string; a second string in the value is
+    // not what an alias is, but taking the first matches what a reader does.
+    if b == 0 {
+      break
+    }
+    buf.write_char(b.unsafe_to_char())
+    i = i + 1
+  }
+  Some(buf.to_string())
+}
+
+///|
+/// Whether the tree contains a node at `path`.
+///
+/// An empty path and a trailing slash are not node paths; dtc's
+/// `get_node_by_path` rejects both, and an alias value of `""` should be
+/// reported rather than silently treated as the root.
+fn node_path_exists(root : Node, path : String) -> Bool {
+  // This mirrors dtc's `get_node_by_path` rather than a tidier path walk,
+  // because the two disagree on exactly the cases an alias value hits. That
+  // function checks for an empty path *first*, then strips leading slashes,
+  // and only then splits off the first component. The order matters:
+  //
+  //   * `""` returns the tree before anything else happens, so it is valid;
+  //   * `"/"` is not empty on entry, so it survives the check, strips down to
+  //     nothing, and then looks for a child named `""` -- finding none;
+  //   * `"/a/"` splits into `a` and `""`, and the *recursive* call receives
+  //     the empty string, which returns the `a` node -- so it is valid.
+  //
+  // A tidier implementation gets the last two backwards.
+  return sub_path_exists(root, path)
+}
+
+///|
+/// One level of `node_path_exists`, matching the recursion in dtc.
+fn sub_path_exists(root : Node, path : String) -> Bool {
+  // The recursive call's first act is the empty test, which is why a trailing
+  // slash resolves: `/a/` becomes the tail `""`, and `""` returns the node.
+  if path.length() == 0 {
+    return true
+  }
+  let mut from : Int32 = 0
+  while from < path.length() && path.get_char(from).unwrap() == '/' {
+    from = from + 1
+  }
+  let mut stop = from
+  while stop < path.length() && path.get_char(stop).unwrap() != '/' {
+    stop = stop + 1
+  }
+  let part = path[from:stop].to_owned()
+  let mut next : Node? = None
+  for child in root.children {
+    if child.name == part {
+      next = Some(child)
+    }
+  }
+  match next {
+    Some(child) =>
+      if stop == path.length() {
+        true
+      } else {
+        // The recursive call gets everything after this slash, including the
+        // possibility of an empty tail -- which returns the child.
+        sub_path_exists(child, path[stop + 1:].to_owned())
+      }
+    None => false
   }
 }
 

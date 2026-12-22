@@ -540,3 +540,116 @@ test "check: legal names pass both rules" {
     content="false",
   )
 }
+
+///|
+/// `alias_paths`: an alias whose value names no node is reported.
+///
+/// The kernel resolves aliases at boot, so one that points at nothing fails
+/// there rather than in the build. dtc warns and this did not, which made the
+/// checker quieter than the tool it is meant to match.
+test "check: an alias that names no node" {
+  let report = checked(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  aliases { missing = "/soc/absent"; good = "/soc/uart"; };
+      #|  soc { uart { }; };
+      #|};
+    ),
+  )
+  inspect(has(report, "alias_paths", "/aliases"), content="true")
+  // One finding, not two: the alias that resolves is silent.
+  inspect(report.count(Warning), content="1")
+}
+
+///|
+/// `alias_paths`: an alias name with a capital is reported.
+///
+/// The name rule is separate from the path rule and fires only when the path
+/// resolved, which is what dtc does — the two `FAIL` calls are sequential, the
+/// second unreachable after the first.
+test "check: an alias name with a capital" {
+  let report = checked(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  aliases { UartA = "/soc/uart"; };
+      #|  soc { uart { }; };
+      #|};
+    ),
+  )
+  inspect(has(report, "alias_paths", "/aliases"), content="true")
+}
+
+///|
+/// `alias_paths`: a trailing slash still resolves, because dtc's recursion
+/// looks up the empty tail against the node it just matched.
+///
+/// This one is easy to get backwards. `"/a/"` splits into `a` and `""`, and
+/// the recursive call receives the empty string, which returns the node — so
+/// the alias is valid. `"/"` on its own is not: it is non-empty on entry, so
+/// it survives the empty test, strips to nothing, and then looks for a child
+/// named `""`.
+test "check: alias path edge cases match dtc" {
+  let trailing = checked(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  aliases { t = "/a/"; };
+      #|  a { b { }; };
+      #|};
+    ),
+  )
+  inspect(has(trailing, "alias_paths", "/aliases"), content="false")
+  let root = checked(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  aliases { r = "/"; };
+      #|};
+    ),
+  )
+  inspect(has(root, "alias_paths", "/aliases"), content="true")
+}
+
+///|
+/// `simple_bus_reg`: a child of a simple bus with neither `reg` nor `ranges`.
+///
+/// The old test asked whether the child itself had a unit name, so the common
+/// case — `dev@1000` with no `reg` — slipped through, and the one it did catch
+/// was the child with no unit name, which dtc does not report at the top level.
+test "check: a simple bus child without reg" {
+  let report = checked(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  soc {
+      #|    compatible = "simple-bus";
+      #|    #address-cells = <1>;
+      #|    #size-cells = <1>;
+      #|    dev@1000 { };
+      #|  };
+      #|};
+    ),
+  )
+  inspect(has(report, "simple_bus_reg", "/soc/dev@1000"), content="true")
+}
+
+///|
+/// `simple_bus_reg`: a child with a matching `reg` is silent.
+test "check: a simple bus child with a correct reg" {
+  let report = checked(
+    (
+      #|/dts-v1/;
+      #|/ {
+      #|  soc {
+      #|    compatible = "simple-bus";
+      #|    #address-cells = <1>;
+      #|    #size-cells = <1>;
+      #|    dev@1000 { reg = <0x1000 0x10>; };
+      #|  };
+      #|};
+    ),
+  )
+  inspect(has(report, "simple_bus_reg", "/soc/dev@1000"), content="false")
+}
