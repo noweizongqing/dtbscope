@@ -188,7 +188,13 @@ pub fn Bounds::cstr(
   offset : Int64,
   limit : Int64,
 ) -> (String, Int64) raise DtbError {
-  if limit > self.limit {
+  // Both ends have to be checked, not just `limit`. The caller passes a name
+  // offset read straight out of the blob and adds it to the strings block's
+  // start, so a corrupt offset can land anywhere -- past the block, past the
+  // buffer. Testing only `limit` let a single flipped byte in a property's
+  // name offset run the scan off the end of `bytes` and abort the process
+  // instead of reporting the blob as damaged.
+  if limit > self.limit || offset < self.start || offset >= limit {
     raise OutOfBounds(
       what="string",
       offset~,

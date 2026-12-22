@@ -120,3 +120,48 @@ test "bounds: zero length" {
     content="value at offset 5+0 exceeds limit 4",
   )
 }
+
+///|
+/// A string offset past the end of the block is refused, not followed.
+///
+/// The caller of `Bounds::cstr` adds a name offset read from the blob to the
+/// strings block's start, so a corrupted offset can point anywhere. Only the
+/// `limit` used to be checked, which caught an offset past the whole buffer but
+/// not one that landed past the block and still inside it -- and the scan then
+/// ran off the end of `bytes`. A single flipped byte did that, and the process
+/// aborted instead of reporting the blob as damaged.
+test "bounds: a string offset past the block" {
+  let b = bounds_of(16)
+  let out = try {
+    let (text, _) = b.cstr(100L, 16L)
+    "accepted: " + text
+  } catch {
+    e => e.to_string()
+  }
+  inspect(
+    out.contains("exceeds limit") || out.contains("out of bounds"),
+    content="true",
+  )
+}
+
+///|
+/// A string offset that is negative in effect is refused.
+///
+/// A blob can name a negative offset only through an unsigned wraparound, and
+/// the check has to catch the wrapped value rather than converting it to an
+/// `Int` first and letting it become a small negative index.
+test "bounds: a string offset below the block" {
+  let b = Bounds::of_range(bounds_of(32).bytes, 8L, 24L) catch {
+    _ => raise Failure("setup")
+  }
+  let out = try {
+    let (text, _) = b.cstr(0L, 24L)
+    "accepted: " + text
+  } catch {
+    e => e.to_string()
+  }
+  inspect(
+    out.contains("exceeds limit") || out.contains("out of bounds"),
+    content="true",
+  )
+}
